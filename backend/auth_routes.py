@@ -36,6 +36,7 @@ from .auth import (
     require_roles,
     verify_email_token,
 )
+from .security_config import verify_secret_header
 from .storage import get_dashboard_summary
 
 router = APIRouter(prefix="/api/auth", tags=["authentication"])
@@ -130,9 +131,9 @@ def verify_organization_endpoint(
     req: OrgVerifyActionRequest,
     x_admin_token: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
-    """Independent administrator verification of an organization (never auto-verified)."""
-    expected_admin = os.getenv("CONTEXT_WAR_ADMIN_TOKEN")
-    if expected_admin and x_admin_token != expected_admin:
+    """Independent administrator verification of an organization (fails closed without valid admin token)."""
+    configured, valid = verify_secret_header(x_admin_token, "CONTEXT_WAR_ADMIN_TOKEN")
+    if not configured or not valid:
         raise HTTPException(status_code=401, detail="Unauthorized organization verification attempt.")
     conn = _get_conn()
     try:

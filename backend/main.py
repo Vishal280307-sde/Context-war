@@ -39,6 +39,7 @@ from .schemas import (
     ScoreResult,
 )
 from .scorer import score_submission
+from .security_config import is_development, verify_secret_header
 from .storage import (
     get_case_by_case_id,
     get_case_by_id,
@@ -143,18 +144,37 @@ def context_war_endpoint(request: ContextWarRequest) -> ContextWarResponse:
     return ContextWarResponse(decision=full.decision, evidence=full.evidence)
 
 
+def _require_audit_authorization(
+    http_request: Request,
+    x_audit_token: Optional[str],
+    detail: str = "Unauthorized audit access.",
+) -> Optional[dict[str, Any]]:
+    """Fail closed in production; validate audit token using constant-time comparison."""
+    configured, valid = verify_secret_header(x_audit_token, "CONTEXT_WAR_AUDIT_TOKEN")
+    if configured:
+        if not valid:
+            raise HTTPException(status_code=401, detail=detail)
+        return get_optional_user(http_request)
+    if x_audit_token is not None:
+        raise HTTPException(status_code=401, detail=detail)
+    if is_development():
+        return get_optional_user(http_request)
+    raise HTTPException(status_code=401, detail=detail)
+
+
 @app.get("/api/context-war/{case_id}/audit")
 def context_war_audit_endpoint(
     case_id: str,
+    http_request: Request,
     x_audit_token: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Return full internal audit trace for a previously analyzed case."""
-    required_token = os.getenv("CONTEXT_WAR_AUDIT_TOKEN")
-    if required_token and x_audit_token != required_token:
-        raise HTTPException(status_code=401, detail="Unauthorized audit access.")
-    record = get_case_by_case_id(case_id)
+    user = _require_audit_authorization(http_request, x_audit_token, "Unauthorized audit access.")
+    record = get_case_by_case_id(case_id, user=user)
     if not record:
         raise HTTPException(status_code=404, detail=f"No audit record found for case_id '{case_id}'.")
+    if record.get("_forbidden"):
+        raise HTTPException(status_code=403, detail="Unauthorized: case belongs to another user or organization.")
     analysis = record["analysis"]
     return {
         "case_id": case_id,
@@ -215,13 +235,16 @@ def get_proof_explorer_endpoint(case_id: str, http_request: Request) -> dict[str
 
 
 @app.post("/api/context-war/{case_id}/simulate")
-def simulate_case_endpoint(case_id: str, req: SimulationRequest) -> dict[str, Any]:
+def simulate_case_endpoint(
+    case_id: str, req: SimulationRequest, http_request: Request
+) -> dict[str, Any]:
     """Run an isolated What-If simulation without mutating the stored baseline case."""
     if req.baseline_documents and req.baseline_question:
         docs = req.baseline_documents
         question = req.baseline_question
     else:
-        _, docs, question = _load_case_models(case_id)
+        user = get_optional_user(http_request)
+        _, docs, question = _load_case_models(case_id, user=user)
 
     return simulate_case(
         case_id=case_id,
@@ -250,24 +273,22 @@ def get_uncertainty_endpoint(case_id: str, http_request: Request) -> dict[str, A
 @app.get("/api/context-war/{case_id}/history")
 def get_case_history_endpoint(
     case_id: str,
+    http_request: Request,
     x_audit_token: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Return versioned historical decision runs for a case."""
-    required_token = os.getenv("CONTEXT_WAR_AUDIT_TOKEN")
-    if required_token and x_audit_token != required_token:
-        raise HTTPException(status_code=401, detail="Unauthorized history access.")
+    _require_audit_authorization(http_request, x_audit_token, "Unauthorized history access.")
     return {"case_id": case_id, "runs": list_case_runs(case_id)}
 
 
 @app.post("/api/context-war/runs/{request_id}/replay")
 def replay_run_endpoint(
     request_id: str,
+    http_request: Request,
     x_audit_token: Optional[str] = Header(default=None),
 ) -> dict[str, Any]:
     """Replay a historical decision run using its original packet and configuration."""
-    required_token = os.getenv("CONTEXT_WAR_AUDIT_TOKEN")
-    if required_token and x_audit_token != required_token:
-        raise HTTPException(status_code=401, detail="Unauthorized replay access.")
+    _require_audit_authorization(http_request, x_audit_token, "Unauthorized replay access.")
     res = replay_decision_run(request_id)
     if not res:
         raise HTTPException(status_code=404, detail=f"Run '{request_id}' not found.")

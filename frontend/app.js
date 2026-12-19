@@ -2041,7 +2041,12 @@ window.submitIndividualRegister = async function (e) {
     setAuthFeedback(data.detail || "Registration failed.");
     return;
   }
-  setAuthFeedback(`Registered! Local verification token: ${data.dev_verification_token} — switch to Verify Email tab.`, true);
+  setAuthFeedback(
+    data.dev_verification_token
+      ? `Registered! Local verification token: ${data.dev_verification_token} — switch to Verify Email tab.`
+      : (data.message || "Registration successful. Check your email to verify your account."),
+    true
+  );
 };
 
 window.submitOrgRegister = async function (e) {
@@ -2063,7 +2068,12 @@ window.submitOrgRegister = async function (e) {
     setAuthFeedback(data.detail || "Organization registration failed.");
     return;
   }
-  setAuthFeedback(`Org status: ${data.organization_verification_status}. Email token: ${data.dev_verification_token}`, true);
+  setAuthFeedback(
+    data.dev_verification_token
+      ? `Org status: ${data.organization_verification_status}. Email token: ${data.dev_verification_token}`
+      : `Org status: ${data.organization_verification_status}. ${data.message || "Check your email to verify."}`,
+    true
+  );
 };
 
 window.submitEmailVerify = async function (e) {

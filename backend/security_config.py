@@ -1,0 +1,87 @@
+"""Environment-aware security configuration, constant-time token verification, and password policy."""
+
+from __future__ import annotations
+
+import hmac
+import os
+from typing import Optional
+
+_PLACEHOLDER_SECRETS = {
+    "",
+    "changeme",
+    "change-me",
+    "placeholder",
+    "replace_me",
+    "replace-with-secure-token",
+    "your-token-here",
+    "secret",
+}
+
+
+def get_app_env() -> str:
+    """Return normalized environment mode; defaults to 'production' (fail-closed)."""
+    raw = os.getenv("CONTEXT_WAR_ENV", "production").strip().lower()
+    if raw in {"development", "dev", "test"}:
+        return "development" if raw == "dev" else raw
+    return "production"
+
+
+def is_development() -> bool:
+    return get_app_env() in {"development", "test"}
+
+
+def is_production() -> bool:
+    return not is_development()
+
+
+def allow_dev_token_exposure() -> bool:
+    """Dev token response shortcuts require explicit dev mode AND explicit opt-in flag."""
+    if not is_development():
+        return False
+    return os.getenv("CONTEXT_WAR_EXPOSE_DEV_TOKENS", "false").strip().lower() == "true"
+
+
+def is_valid_configured_secret(secret: Optional[str]) -> bool:
+    if not secret:
+        return False
+    cleaned = secret.strip()
+    if len(cleaned) < 6:
+        return False
+    return cleaned.lower() not in _PLACEHOLDER_SECRETS
+
+
+def verify_secret_header(provided: Optional[str], env_var: str) -> tuple[bool, bool]:
+    """Validate a header token against an env var using constant-time comparison.
+
+    Returns (is_configured, is_valid).
+    """
+    expected = (os.getenv(env_var) or "").strip()
+    if not is_valid_configured_secret(expected):
+        return False, False
+    candidate = (provided or "").strip()
+    if not candidate:
+        return True, False
+    return True, hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+
+def validate_password_strength(password: str) -> str:
+    """Enforce consistent password complexity across registration, invites, and resets."""
+    if len(password) < 8 or len(password) > 128:
+        raise ValueError("Password must be between 8 and 128 characters.")
+    if password != password.strip():
+        raise ValueError("Password must not start or end with whitespace.")
+    if not any(ch.isalpha() for ch in password) or not any(ch.isdigit() for ch in password):
+        raise ValueError("Password must contain at least one letter and one number.")
+    return password
+
+
+def validate_production_security_config() -> list[str]:
+    """Return list of missing critical production security settings."""
+    if not is_production():
+        return []
+    warnings: list[str] = []
+    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_AUDIT_TOKEN")):
+        warnings.append("CONTEXT_WAR_AUDIT_TOKEN is missing or unsafe; audit endpoints will fail closed.")
+    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_ADMIN_TOKEN")):
+        warnings.append("CONTEXT_WAR_ADMIN_TOKEN is missing or unsafe; admin org verification will fail closed.")
+    return warnings

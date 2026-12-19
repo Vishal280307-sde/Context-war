@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import Depends, HTTPException, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from .email_provider import get_email_provider
+from .security_config import (
+    allow_dev_token_exposure,
+    is_production,
+    validate_password_strength,
+)
 
 DB_PATH = Path(__file__).resolve().parent.parent / "data" / "context_war.db"
 
@@ -72,6 +79,11 @@ class IndividualRegisterRequest(BaseModel):
             raise ValueError("Invalid email address format")
         return cleaned
 
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return validate_password_strength(v)
+
 
 class OrganizationRegisterRequest(BaseModel):
     organization_name: str = Field(..., min_length=2, max_length=160)
@@ -88,6 +100,11 @@ class OrganizationRegisterRequest(BaseModel):
         if "@" not in cleaned or "." not in cleaned.split("@")[-1]:
             raise ValueError("Invalid organization email format")
         return cleaned
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return validate_password_strength(v)
 
 
 class LoginRequest(BaseModel):
@@ -108,8 +125,14 @@ class PasswordResetConfirmModel(BaseModel):
     token: str = Field(..., min_length=8, max_length=256)
     new_password: str = Field(..., min_length=8, max_length=128)
 
+    @field_validator("new_password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return validate_password_strength(v)
+
 
 class ProfileUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     full_name: Optional[str] = Field(default=None, min_length=2, max_length=120)
     institution: Optional[str] = Field(default=None, max_length=160)
     designation: Optional[str] = Field(default=None, max_length=120)
@@ -125,6 +148,11 @@ class OrgMemberInviteRequest(BaseModel):
     email: str = Field(..., min_length=5, max_length=200)
     role: Literal["ADMINISTRATOR", "ANALYST", "VIEWER"]
     password: str = Field(..., min_length=8, max_length=128)
+
+    @field_validator("password")
+    @classmethod
+    def check_password(cls, v: str) -> str:
+        return validate_password_strength(v)
 
 
 # --- Password Hashing (PBKDF2-HMAC-SHA256, 210,000 iterations) ---
@@ -292,6 +320,7 @@ def _serialize_user(row: sqlite3.Row, org_row: Optional[sqlite3.Row] = None) -> 
 def register_individual(req: IndividualRegisterRequest) -> dict[str, Any]:
     if req.password != req.confirm_password:
         raise HTTPException(status_code=400, detail="Passwords do not match.")
+    email_provider = get_email_provider()
     conn = _get_conn()
     try:
         if conn.execute("SELECT id FROM users WHERE email = ?", (req.email,)).fetchone():
@@ -321,25 +350,33 @@ def register_individual(req: IndividualRegisterRequest) -> dict[str, Any]:
             ),
         )
         user_id = cur.lastrowid
-        raw_verify = secrets.token_urlsafe(24)
+        raw_verify = secrets.token_urlsafe(32)
+        conn.execute(
+            "UPDATE verification_tokens SET used = 1 WHERE user_id = ? AND purpose = 'email_verify' AND used = 0",
+            (user_id,),
+        )
         conn.execute(
             "INSERT INTO verification_tokens (user_id, purpose, token_hash, expires_at, created_at) VALUES (?, 'email_verify', ?, ?, ?)",
             (user_id, _hash_token(raw_verify), time.time() + 86400, now_iso),
         )
-        _log_auth_event(conn, "INDIVIDUAL_REGISTERED", user_id=user_id, detail=req.email)
+        email_provider.send_verification_email(req.email, raw_verify)
+        _log_auth_event(conn, "INDIVIDUAL_REGISTERED", user_id=user_id, detail=user_uid)
         conn.commit()
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-        return {
+        payload: dict[str, Any] = {
             "user": _serialize_user(user_row),
             "email_verification_required": True,
-            "dev_verification_token": raw_verify,
             "message": "Registration successful. Verify your email before signing in.",
         }
+        if allow_dev_token_exposure():
+            payload["dev_verification_token"] = raw_verify
+        return payload
     finally:
         conn.close()
 
 
 def register_organization(req: OrganizationRegisterRequest) -> dict[str, Any]:
+    email_provider = get_email_provider()
     conn = _get_conn()
     try:
         if conn.execute("SELECT id FROM users WHERE email = ?", (req.official_email,)).fetchone():
@@ -392,22 +429,29 @@ def register_organization(req: OrganizationRegisterRequest) -> dict[str, Any]:
             ),
         )
         user_id = u_cur.lastrowid
-        raw_verify = secrets.token_urlsafe(24)
+        raw_verify = secrets.token_urlsafe(32)
+        conn.execute(
+            "UPDATE verification_tokens SET used = 1 WHERE user_id = ? AND purpose = 'email_verify' AND used = 0",
+            (user_id,),
+        )
         conn.execute(
             "INSERT INTO verification_tokens (user_id, purpose, token_hash, expires_at, created_at) VALUES (?, 'email_verify', ?, ?, ?)",
             (user_id, _hash_token(raw_verify), time.time() + 86400, now_iso),
         )
+        email_provider.send_verification_email(req.official_email, raw_verify)
         _log_auth_event(conn, "ORGANIZATION_REGISTERED", user_id=user_id, org_id=org_id, detail=org_uid)
         conn.commit()
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
         org_row = conn.execute("SELECT * FROM organizations WHERE id = ?", (org_id,)).fetchone()
-        return {
+        payload: dict[str, Any] = {
             "user": _serialize_user(user_row, org_row),
             "organization_verification_status": OrgVerificationStatus.PENDING_VERIFICATION.value,
             "email_verification_required": True,
-            "dev_verification_token": raw_verify,
             "message": "Organization registered with status PENDING_VERIFICATION. Email verification and admin approval are required.",
         }
+        if allow_dev_token_exposure():
+            payload["dev_verification_token"] = raw_verify
+        return payload
     finally:
         conn.close()
 
@@ -440,8 +484,8 @@ def login_user(req: LoginRequest, response: Response) -> dict[str, Any]:
 
         if req.account_type and user_row["account_type"] != req.account_type.value:
             raise HTTPException(
-                status_code=403,
-                detail=f"This account is registered under {user_row['account_type']} access.",
+                status_code=401,
+                detail="Invalid email or password.",
             )
 
         now = time.time()
@@ -484,6 +528,7 @@ def login_user(req: LoginRequest, response: Response) -> dict[str, Any]:
             key="cw_access_token",
             value=tokens["access_token"],
             httponly=True,
+            secure=is_production(),
             samesite="lax",
             max_age=ACCESS_TTL_SECONDS,
         )
@@ -519,6 +564,7 @@ def refresh_session(refresh_token: str, response: Response) -> dict[str, Any]:
             key="cw_access_token",
             value=tokens["access_token"],
             httponly=True,
+            secure=is_production(),
             samesite="lax",
             max_age=ACCESS_TTL_SECONDS,
         )
@@ -535,28 +581,56 @@ def logout_session(access_token: Optional[str], response: Response) -> dict[str,
             conn.commit()
         finally:
             conn.close()
-    response.delete_cookie("cw_access_token")
+    response.delete_cookie(
+        "cw_access_token",
+        httponly=True,
+        secure=is_production(),
+        samesite="lax",
+    )
     return {"message": "Logged out and session invalidated."}
+
+
+_RESET_RATE_BUCKETS: dict[str, list[float]] = {}
+MAX_RESET_REQUESTS_PER_WINDOW = 5
+RESET_WINDOW_SECONDS = 900  # 15 minutes
 
 
 def request_password_reset(email: str) -> dict[str, Any]:
     cleaned = email.strip().lower()
+    now = time.time()
+    bucket = [t for t in _RESET_RATE_BUCKETS.get(cleaned, []) if t >= now - RESET_WINDOW_SECONDS]
+    if len(bucket) >= MAX_RESET_REQUESTS_PER_WINDOW:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many password reset requests. Please try again later.",
+        )
+    bucket.append(now)
+    _RESET_RATE_BUCKETS[cleaned] = bucket
+
+    email_provider = get_email_provider()
+    generic_msg = "If an account with that email exists, a password reset link has been sent."
+
     conn = _get_conn()
     try:
         user_row = conn.execute("SELECT id FROM users WHERE email = ?", (cleaned,)).fetchone()
         if not user_row:
-            return {"message": "If the account exists, a password reset token has been generated."}
-        raw_token = secrets.token_urlsafe(24)
+            return {"message": generic_msg}
+        raw_token = secrets.token_urlsafe(32)
+        conn.execute(
+            "UPDATE verification_tokens SET used = 1 WHERE user_id = ? AND purpose = 'password_reset' AND used = 0",
+            (user_row["id"],),
+        )
         conn.execute(
             "INSERT INTO verification_tokens (user_id, purpose, token_hash, expires_at, created_at) VALUES (?, 'password_reset', ?, ?, ?)",
-            (user_row["id"], _hash_token(raw_token), time.time() + 1800, datetime.now(timezone.utc).isoformat()),
+            (user_row["id"], _hash_token(raw_token), now + 1800, datetime.now(timezone.utc).isoformat()),
         )
+        email_provider.send_password_reset_email(cleaned, raw_token)
         _log_auth_event(conn, "PASSWORD_RESET_REQUESTED", user_id=user_row["id"])
         conn.commit()
-        return {
-            "message": "Password reset token generated.",
-            "dev_reset_token": raw_token,
-        }
+        payload: dict[str, Any] = {"message": generic_msg}
+        if allow_dev_token_exposure():
+            payload["dev_reset_token"] = raw_token
+        return payload
     finally:
         conn.close()
 
@@ -575,7 +649,10 @@ def confirm_password_reset(token: str, new_password: str) -> dict[str, str]:
             "UPDATE users SET password_hash = ?, password_salt = ?, failed_attempts = 0, locked_until = 0 WHERE id = ?",
             (pw_hash, pw_salt, t_row["user_id"]),
         )
-        conn.execute("UPDATE verification_tokens SET used = 1 WHERE id = ?", (t_row["id"],))
+        conn.execute(
+            "UPDATE verification_tokens SET used = 1 WHERE user_id = ? AND purpose = 'password_reset' AND used = 0",
+            (t_row["user_id"],),
+        )
         conn.execute("UPDATE sessions SET revoked = 1 WHERE user_id = ?", (t_row["user_id"],))
         _log_auth_event(conn, "PASSWORD_RESET_COMPLETED", user_id=t_row["user_id"])
         conn.commit()
