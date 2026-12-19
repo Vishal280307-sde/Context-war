@@ -248,56 +248,8 @@ def validate_proof(
     resolution: ResolutionResult,
     valid_doc_ids: list[str],
 ) -> tuple[bool, list[str]]:
-    """Independently validate proof existence, uniqueness, 5-doc cap, coverage, and minimality."""
-    errors: list[str] = []
-    valid_set = set(valid_doc_ids)
+    """Backward-compatible wrapper delegating to the independent Proof Validator."""
+    from .proof_validator import validate_proof_independently
 
-    if not evidence:
-        errors.append("Evidence set is empty.")
-    if len(evidence) > 5:
-        errors.append(f"Evidence count {len(evidence)} exceeds 5-document maximum.")
-    if len(set(evidence)) != len(evidence):
-        errors.append("Evidence contains duplicate document IDs.")
-    unknown = [d for d in evidence if d not in valid_set]
-    if unknown:
-        errors.append(f"Unknown document IDs in evidence: {unknown}")
-
-    ev_set = set(evidence)
-
-    def _is_sufficient(subset: set[str]) -> bool:
-        if decision == DecisionType.ELIGIBLE:
-            for ce in evaluation.clause_evaluations:
-                if ce.result != ThreeValuedLogic.TRUE:
-                    continue
-                if ce.source_doc_id not in subset:
-                    return False
-                if ce.supporting_fact_docs and not any(
-                    set(opt).issubset(subset) for opt in ce.supporting_fact_docs
-                ):
-                    return False
-            return True
-        if decision == DecisionType.INELIGIBLE:
-            for ce in evaluation.clause_evaluations:
-                if ce.result != ThreeValuedLogic.FALSE:
-                    continue
-                if ce.source_doc_id in subset and (
-                    not ce.disqualifying_fact_docs
-                    or any(set(opt).issubset(subset) for opt in ce.disqualifying_fact_docs)
-                ):
-                    return True
-            return False
-        return len(subset) >= 1
-
-    if not errors and not _is_sufficient(ev_set):
-        errors.append(f"Evidence {evidence} does not prove decision {decision.value}.")
-
-    # Verify exact minimality for ELIGIBLE and INELIGIBLE
-    if not errors and decision in (DecisionType.ELIGIBLE, DecisionType.INELIGIBLE):
-        for doc_id in evidence:
-            if _is_sufficient(ev_set - {doc_id}):
-                errors.append(
-                    f"Evidence {evidence} is not minimal: removing '{doc_id}' still yields a valid proof."
-                )
-                break
-
-    return len(errors) == 0, errors
+    res = validate_proof_independently(decision, evidence, evaluation, resolution, valid_doc_ids)
+    return res.status == "passed", res.errors

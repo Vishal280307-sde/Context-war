@@ -260,6 +260,8 @@ class FullAnalysisResponse(BaseModel):
     resolution: ResolutionResult
     evaluation: EvaluationResult
     optimization_note: str
+    verification_status: Literal["verified", "unverified", "failed"] = "verified"
+    proof_validation: dict[str, Any] = Field(default_factory=dict)
     expected_score: Optional[dict[str, Any]] = None
 
 

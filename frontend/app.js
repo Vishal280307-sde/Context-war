@@ -377,20 +377,27 @@ function renderAnalysis() {
 
   // Result Banner with Decision Transition
   const banner = document.getElementById("result-banner");
-  banner.className = `result-banner state-${a.decision}`;
+  const isValidationFailed = a.verification_status === "failed";
+  const bannerState = isValidationFailed ? "insufficient_info" : a.decision;
+  banner.className = `result-banner state-${bannerState}`;
   void banner.offsetWidth;
   banner.classList.add("animate-decision");
   const badge = document.getElementById("result-badge");
-  badge.textContent = a.decision.toUpperCase();
+  badge.textContent = isValidationFailed
+    ? `${a.decision.toUpperCase()} · UNVERIFIED`
+    : a.decision.toUpperCase();
 
   const headlines = {
     eligible: "ELIGIBLE — All Mandatory Requirements Proven",
     ineligible: "INELIGIBLE — Disqualifying Evidence Established",
     insufficient_info: "INSUFFICIENT_INFO — Missing or Conflicting Evidence",
   };
-  document.getElementById("result-headline").textContent = headlines[a.decision];
+  document.getElementById("result-headline").textContent = isValidationFailed
+    ? "UNVERIFIED — Independent Proof Validation Failed"
+    : headlines[a.decision];
   document.getElementById("result-summary").textContent = a.evaluation.reason_summary;
-  document.getElementById("result-opt-note").textContent = a.optimization_note;
+  const pvStatus = a.proof_validation && a.proof_validation.status ? `Proof validation: ${a.proof_validation.status}. ` : "";
+  document.getElementById("result-opt-note").textContent = pvStatus + a.optimization_note;
 
   document.getElementById("result-evidence-pills").innerHTML = a.evidence
     .map((id, idx) => `<button class="ev-pill" style="animation-delay:${idx * 50}ms" onclick="inspectEvidence('${escapeHtml(id)}')">${escapeHtml(id)}</button>`)

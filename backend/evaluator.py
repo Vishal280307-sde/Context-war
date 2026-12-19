@@ -31,15 +31,47 @@ class NodeEval:
     conflict_proof_options: list[list[str]] = field(default_factory=list)
 
 
-def _compare(actual: Any, op: str, expected: Any) -> bool:
-    if op == ">=":
-        return float(actual) >= float(expected)
-    if op == ">":
-        return float(actual) > float(expected)
-    if op == "<=":
-        return float(actual) <= float(expected)
-    if op == "<":
-        return float(actual) < float(expected)
+def kleene_and(a: ThreeValuedLogic, b: ThreeValuedLogic) -> ThreeValuedLogic:
+    """Kleene strong three-valued conjunction (AND)."""
+    if a == ThreeValuedLogic.FALSE or b == ThreeValuedLogic.FALSE:
+        return ThreeValuedLogic.FALSE
+    if a == ThreeValuedLogic.TRUE and b == ThreeValuedLogic.TRUE:
+        return ThreeValuedLogic.TRUE
+    return ThreeValuedLogic.UNKNOWN
+
+
+def kleene_or(a: ThreeValuedLogic, b: ThreeValuedLogic) -> ThreeValuedLogic:
+    """Kleene strong three-valued disjunction (OR)."""
+    if a == ThreeValuedLogic.TRUE or b == ThreeValuedLogic.TRUE:
+        return ThreeValuedLogic.TRUE
+    if a == ThreeValuedLogic.FALSE and b == ThreeValuedLogic.FALSE:
+        return ThreeValuedLogic.FALSE
+    return ThreeValuedLogic.UNKNOWN
+
+
+def kleene_not(a: ThreeValuedLogic) -> ThreeValuedLogic:
+    """Kleene strong three-valued negation (NOT)."""
+    if a == ThreeValuedLogic.TRUE:
+        return ThreeValuedLogic.FALSE
+    if a == ThreeValuedLogic.FALSE:
+        return ThreeValuedLogic.TRUE
+    return ThreeValuedLogic.UNKNOWN
+
+
+def _compare(actual: Any, op: str, expected: Any) -> bool | None:
+    if actual is None:
+        return None
+    try:
+        if op == ">=":
+            return float(actual) >= float(expected)
+        if op == ">":
+            return float(actual) > float(expected)
+        if op == "<=":
+            return float(actual) <= float(expected)
+        if op == "<":
+            return float(actual) < float(expected)
+    except (TypeError, ValueError):
+        return None
     if op == "==":
         if isinstance(expected, bool):
             return bool(actual) is expected
@@ -47,7 +79,8 @@ def _compare(actual: Any, op: str, expected: Any) -> bool:
             return float(actual) == float(expected)
         return str(actual).strip().lower() == str(expected).strip().lower()
     if op == "!=":
-        return not _compare(actual, "==", expected)
+        eq = _compare(actual, "==", expected)
+        return None if eq is None else (not eq)
     if op == "IN":
         expected_list = [str(x).strip().upper() for x in (expected or [])]
         return str(actual).strip().upper() in expected_list
@@ -92,6 +125,13 @@ def _evaluate_node(node: ConditionNode, resolution: ResolutionResult) -> NodeEva
             )
 
         passed = _compare(fact.value, node.operator, node.value)
+        if passed is None:
+            return NodeEval(
+                value=ThreeValuedLogic.UNKNOWN,
+                required_attrs=[attr],
+                missing_attrs=[attr],
+                pending_proof_options=[fact.proof_doc_ids] if fact.proof_doc_ids else [],
+            )
         # Note: if multiple records agree on the exact same value, any single one (or the delta pair) suffices.
         # proof_doc_ids for delta corrections is [base, corr] (a single option).
         # For agreeing records, each individual doc_id can be its own proof option if they are independent!
@@ -225,6 +265,14 @@ def evaluate_policy(resolution: ResolutionResult) -> EvaluationResult:
             clause_evaluations=[],
             missing_attributes=["binding_policy"],
             reason_summary=reason,
+        )
+
+    if not resolution.active_policies:
+        return EvaluationResult(
+            decision=DecisionType.INSUFFICIENT_INFO,
+            clause_evaluations=[],
+            missing_attributes=["policy_conditions"],
+            reason_summary="No evaluable policy conditions were extracted from the binding policy.",
         )
 
     clause_evals: list[ClauseEvaluation] = []

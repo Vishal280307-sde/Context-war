@@ -194,6 +194,8 @@ def context_war_audit_endpoint(
         "criterion_truth_values": analysis["evaluation"]["clause_evaluations"],
         "selected_proof_explanation": analysis["evidence_reasons"],
         "optimization_note": analysis["optimization_note"],
+        "verification_status": analysis.get("verification_status", "verified"),
+        "proof_validation": analysis.get("proof_validation", {}),
         "uncertainty": build_uncertainty_report(FullAnalysisResponse.model_validate(analysis)),
     }
 

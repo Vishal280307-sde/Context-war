@@ -8,11 +8,13 @@ from typing import Optional
 from .evaluator import evaluate_policy
 from .extractor import extract_case
 from .observability import new_request_id, record_telemetry
-from .optimizer import optimize_evidence, validate_proof
+from .optimizer import optimize_evidence
+from .proof_validator import validate_proof_independently
 from .resolver import resolve_authority
 from .schemas import (
     ContextWarRequest,
     ContextWarResponse,
+    DecisionType,
     FullAnalysisResponse,
 )
 
@@ -51,16 +53,32 @@ def run_full_pipeline(
         to0 = time.perf_counter()
         valid_doc_ids = [d.id for d in request.documents]
         optimization = optimize_evidence(evaluation, resolution, valid_doc_ids)
-        is_valid_proof, proof_errors = validate_proof(
+        proof_val = validate_proof_independently(
             optimization.decision,
             optimization.evidence,
             evaluation,
             resolution,
             valid_doc_ids,
         )
-        if not is_valid_proof:
-            raise ValueError(f"Independent proof validation failed: {'; '.join(proof_errors)}")
         timings["optimization_ms"] = (time.perf_counter() - to0) * 1000.0
+
+        final_decision = optimization.decision
+        final_evidence = optimization.evidence
+        final_reasons = optimization.evidence_reasons
+        final_note = optimization.optimization_note
+        verification_status = "verified" if proof_val.status == "passed" else "failed"
+
+        if proof_val.status != "passed":
+            # Never certify a verdict whose independent proof validation failed.
+            final_decision = DecisionType.INSUFFICIENT_INFO
+            final_evidence = [d for d in optimization.evidence if d in set(valid_doc_ids)][:5]
+            if not final_evidence and valid_doc_ids:
+                final_evidence = [valid_doc_ids[0]]
+            final_note = (
+                "Independent proof validation failed; downgraded to insufficient_info. "
+                + "; ".join(proof_val.errors)
+            )
+            verification_status = "failed"
 
         timings["total_ms"] = (time.perf_counter() - t0) * 1000.0
         if timings_out is not None:
@@ -70,21 +88,23 @@ def run_full_pipeline(
             record_telemetry(
                 request_id=req_id,
                 case_id=request.case_id,
-                status="success",
+                status="success" if verification_status == "verified" else "validation_failed",
                 timings_ms=timings,
-                decision=optimization.decision.value,
+                decision=final_decision.value,
             )
 
         return FullAnalysisResponse(
             case_id=request.case_id,
             question=request.question,
-            decision=optimization.decision,
-            evidence=optimization.evidence,
-            evidence_reasons=optimization.evidence_reasons,
+            decision=final_decision,
+            evidence=final_evidence,
+            evidence_reasons=final_reasons,
             extraction=extraction,
             resolution=resolution,
             evaluation=evaluation,
-            optimization_note=optimization.optimization_note,
+            optimization_note=final_note,
+            verification_status=verification_status,
+            proof_validation=proof_val.model_dump(),
         )
     except Exception as exc:
         timings["total_ms"] = (time.perf_counter() - t0) * 1000.0
