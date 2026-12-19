@@ -149,7 +149,7 @@ class ExtractionResult(BaseModel):
     question: str
     target_entity: TargetEntity
     documents: list[ExtractedDocument]
-    extraction_mode: Literal["llm", "deterministic_nlp"] = "deterministic_nlp"
+    extraction_mode: Literal["llm", "llm_gemini", "llm_openai", "deterministic_nlp"] = "deterministic_nlp"
 
 
 class ResolvedFact(BaseModel):

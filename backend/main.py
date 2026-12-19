@@ -22,6 +22,7 @@ from .decision_dna import (
     build_proof_explorer,
     simulate_case,
 )
+from .extractor import get_llm_provider_diagnostics
 from .knowledge_graph import build_knowledge_graph
 from .library_routes import library_router
 from .mutation_engine import run_mutation_suite
@@ -318,12 +319,15 @@ def observability_metrics_endpoint() -> dict[str, Any]:
 
 @app.get("/api/observability/health")
 def observability_health_endpoint() -> dict[str, Any]:
-    """Detailed health check for deterministic engine, storage, and optional LLM."""
+    """Detailed health check for deterministic engine, storage, OCR, and LLM providers."""
+    llm_diag = get_llm_provider_diagnostics()
     return {
         "status": "ok",
         "deterministic_engine": "ready",
         "sqlite_storage": "ready",
-        "llm_extractor": "configured" if os.getenv("OPENAI_API_KEY") else "deterministic_fallback",
+        "ocr_engine": "rapidocr_onnxruntime",
+        "llm_extractor": llm_diag["active_provider"],
+        "llm_diagnostics": llm_diag,
     }
 
 
