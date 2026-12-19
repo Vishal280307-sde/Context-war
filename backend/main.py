@@ -1,0 +1,426 @@
+"""FastAPI application for Context War."""
+
+from __future__ import annotations
+
+import os
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+
+from .assistant import ask_assistant
+from .auth import RoleType, get_optional_user
+from .auth_routes import router as auth_router
+from .decision_dna import (
+    SimulationRequest,
+    build_decision_dna,
+    build_proof_explorer,
+    simulate_case,
+)
+from .knowledge_graph import build_knowledge_graph
+from .library_routes import library_router
+from .mutation_engine import run_mutation_suite
+from .observability import get_observability_metrics, new_request_id
+from .pipeline import run_context_war, run_full_pipeline
+from .replay import compare_runs, list_case_runs, replay_decision_run, save_decision_run
+from .schemas import (
+    AssistantRequest,
+    AssistantResponse,
+    ContextWarRequest,
+    ContextWarResponse,
+    DocumentInput,
+    FullAnalysisResponse,
+    ScoreRequest,
+    ScoreResult,
+)
+from .scorer import score_submission
+from .storage import (
+    get_case_by_case_id,
+    get_case_by_id,
+    get_dashboard_summary,
+    save_case_result,
+)
+from .uncertainty import build_uncertainty_report
+
+FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+
+app = FastAPI(
+    title="Context War — Evidence & Decision Intelligence Platform",
+    description="Hybrid AI + deterministic three-valued logic & exact minimum set-cover engine.",
+    version="1.0.0",
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(auth_router)
+app.include_router(library_router)
+
+_RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
+
+
+@app.middleware("http")
+async def rate_limit_and_safe_errors(request: Request, call_next: Any) -> Any:
+    """Sliding-window rate limiter on /api/* and safe error handling without secret leakage."""
+    if request.url.path.startswith("/api/"):
+        limit = int(os.getenv("CONTEXT_WAR_RATE_LIMIT", "600"))
+        if limit > 0:
+            client_ip = request.client.host if request.client else "unknown"
+            now = time.time()
+            window_start = now - 60.0
+            bucket = [t for t in _RATE_BUCKETS[client_ip] if t >= window_start]
+            if len(bucket) >= limit:
+                _RATE_BUCKETS[client_ip] = bucket
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded. Please retry shortly."},
+                )
+            bucket.append(now)
+            _RATE_BUCKETS[client_ip] = bucket
+    try:
+        return await call_next(request)
+    except HTTPException:
+        raise
+    except Exception:
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Internal server error. Check structured logs via request ID."},
+        )
+
+
+@app.get("/health")
+def health() -> dict[str, str]:
+    return {"status": "ok", "service": "context-war"}
+
+
+@app.post("/api/context-war", response_model=ContextWarResponse)
+def context_war_endpoint(request: ContextWarRequest) -> ContextWarResponse:
+    """Strict Context War competition/production API contract."""
+    req_id = new_request_id()
+    timings: dict[str, float] = {}
+    full = run_full_pipeline(request, request_id=req_id, timings_out=timings)
+    if not full.evidence or len(full.evidence) > 5:
+        raise HTTPException(
+            status_code=422,
+            detail="Evidence set validation failed: must contain between 1 and 5 valid IDs.",
+        )
+    valid_ids = {d.id for d in request.documents}
+    if len(set(full.evidence)) != len(full.evidence) or any(
+        d not in valid_ids for d in full.evidence
+    ):
+        raise HTTPException(
+            status_code=500,
+            detail="Internal evidence validation failed.",
+        )
+    docs_dump = [d.model_dump() for d in request.documents]
+    analysis_dump = full.model_dump(mode="json")
+    save_case_result(
+        case_id=request.case_id,
+        question=request.question,
+        decision=full.decision.value,
+        evidence=full.evidence,
+        documents=docs_dump,
+        analysis_dict=analysis_dump,
+    )
+    save_decision_run(
+        request_id=req_id,
+        case_id=request.case_id,
+        question=request.question,
+        documents=docs_dump,
+        analysis_dict=analysis_dump,
+        timings_ms=timings,
+    )
+    return ContextWarResponse(decision=full.decision, evidence=full.evidence)
+
+
+@app.get("/api/context-war/{case_id}/audit")
+def context_war_audit_endpoint(
+    case_id: str,
+    x_audit_token: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Return full internal audit trace for a previously analyzed case."""
+    required_token = os.getenv("CONTEXT_WAR_AUDIT_TOKEN")
+    if required_token and x_audit_token != required_token:
+        raise HTTPException(status_code=401, detail="Unauthorized audit access.")
+    record = get_case_by_case_id(case_id)
+    if not record:
+        raise HTTPException(status_code=404, detail=f"No audit record found for case_id '{case_id}'.")
+    analysis = record["analysis"]
+    return {
+        "case_id": case_id,
+        "decision": record["decision"],
+        "evidence": record["evidence"],
+        "document_classifications": [
+            {"doc_id": d["doc_id"], "authority": d["authority"]}
+            for d in analysis["extraction"]["documents"]
+        ],
+        "trust_assessments": analysis["resolution"].get("trust_assessments", []),
+        "policy_relationships": analysis["resolution"].get("relationship_graph", []),
+        "superseded_records": [
+            d for d in analysis["resolution"]["document_statuses"] if d["status"] == "SUPERSEDED"
+        ],
+        "active_facts": analysis["resolution"]["resolved_facts"],
+        "criterion_truth_values": analysis["evaluation"]["clause_evaluations"],
+        "selected_proof_explanation": analysis["evidence_reasons"],
+        "optimization_note": analysis["optimization_note"],
+        "uncertainty": build_uncertainty_report(FullAnalysisResponse.model_validate(analysis)),
+    }
+
+
+def _load_case_models(
+    case_id: str, user: Optional[dict[str, Any]] = None
+) -> tuple[FullAnalysisResponse, list[DocumentInput], str]:
+    record = get_case_by_case_id(case_id, user=user)
+    if not record:
+        raise HTTPException(status_code=404, detail=f"No case found for case_id '{case_id}'.")
+    if record.get("_forbidden"):
+        raise HTTPException(status_code=403, detail="Unauthorized: case belongs to another user or organization.")
+    analysis = FullAnalysisResponse.model_validate(record["analysis"])
+    docs = [DocumentInput.model_validate(d) for d in record["documents"]]
+    return analysis, docs, record["question"]
+
+
+@app.get("/api/context-war/{case_id}/decision-dna")
+def get_decision_dna_endpoint(case_id: str, http_request: Request) -> dict[str, Any]:
+    """Return the complete Decision DNA report for a previously analyzed case."""
+    user = get_optional_user(http_request)
+    analysis, docs, _ = _load_case_models(case_id, user=user)
+    return build_decision_dna(analysis, docs)
+
+
+@app.get("/api/context-war/{case_id}/authority-trail")
+def get_authority_trail_endpoint(case_id: str, http_request: Request) -> dict[str, Any]:
+    """Return the Authority Trail and document relationship graph for a case."""
+    user = get_optional_user(http_request)
+    analysis, docs, _ = _load_case_models(case_id, user=user)
+    return build_decision_dna(analysis, docs)["authority_trail"]
+
+
+@app.get("/api/context-war/{case_id}/proof-explorer")
+def get_proof_explorer_endpoint(case_id: str, http_request: Request) -> dict[str, Any]:
+    """Return interactive Proof Explorer data for all documents in the case."""
+    user = get_optional_user(http_request)
+    analysis, docs, _ = _load_case_models(case_id, user=user)
+    return build_proof_explorer(analysis, docs)
+
+
+@app.post("/api/context-war/{case_id}/simulate")
+def simulate_case_endpoint(case_id: str, req: SimulationRequest) -> dict[str, Any]:
+    """Run an isolated What-If simulation without mutating the stored baseline case."""
+    if req.baseline_documents and req.baseline_question:
+        docs = req.baseline_documents
+        question = req.baseline_question
+    else:
+        _, docs, question = _load_case_models(case_id)
+
+    return simulate_case(
+        case_id=case_id,
+        question=question,
+        baseline_documents=docs,
+        mutations=req.mutations,
+    )
+
+
+@app.get("/api/context-war/{case_id}/knowledge-graph")
+def get_knowledge_graph_endpoint(case_id: str, http_request: Request) -> dict[str, Any]:
+    """Return the structured Evidence Knowledge Graph for a case."""
+    user = get_optional_user(http_request)
+    analysis, _, _ = _load_case_models(case_id, user=user)
+    return build_knowledge_graph(analysis)
+
+
+@app.get("/api/context-war/{case_id}/uncertainty")
+def get_uncertainty_endpoint(case_id: str, http_request: Request) -> dict[str, Any]:
+    """Return explicit attribute- and document-level uncertainty report."""
+    user = get_optional_user(http_request)
+    analysis, _, _ = _load_case_models(case_id, user=user)
+    return build_uncertainty_report(analysis)
+
+
+@app.get("/api/context-war/{case_id}/history")
+def get_case_history_endpoint(
+    case_id: str,
+    x_audit_token: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Return versioned historical decision runs for a case."""
+    required_token = os.getenv("CONTEXT_WAR_AUDIT_TOKEN")
+    if required_token and x_audit_token != required_token:
+        raise HTTPException(status_code=401, detail="Unauthorized history access.")
+    return {"case_id": case_id, "runs": list_case_runs(case_id)}
+
+
+@app.post("/api/context-war/runs/{request_id}/replay")
+def replay_run_endpoint(
+    request_id: str,
+    x_audit_token: Optional[str] = Header(default=None),
+) -> dict[str, Any]:
+    """Replay a historical decision run using its original packet and configuration."""
+    required_token = os.getenv("CONTEXT_WAR_AUDIT_TOKEN")
+    if required_token and x_audit_token != required_token:
+        raise HTTPException(status_code=401, detail="Unauthorized replay access.")
+    res = replay_decision_run(request_id)
+    if not res:
+        raise HTTPException(status_code=404, detail=f"Run '{request_id}' not found.")
+    return res
+
+
+@app.get("/api/context-war/compare")
+def compare_runs_endpoint(run_a: str, run_b: str) -> dict[str, Any]:
+    """Compare two stored decision runs."""
+    res = compare_runs(run_a, run_b)
+    if not res:
+        raise HTTPException(status_code=404, detail="One or both run IDs not found.")
+    return res
+
+
+@app.post("/api/context-war/mutation-test")
+def run_mutation_test_endpoint() -> dict[str, Any]:
+    """Run the isolated automated mutation testing suite and return regression metrics."""
+    return run_mutation_suite()
+
+
+@app.get("/api/observability/metrics")
+def observability_metrics_endpoint() -> dict[str, Any]:
+    """Return real aggregated telemetry metrics across all layers."""
+    return get_observability_metrics()
+
+
+@app.get("/api/observability/health")
+def observability_health_endpoint() -> dict[str, Any]:
+    """Detailed health check for deterministic engine, storage, and optional LLM."""
+    return {
+        "status": "ok",
+        "deterministic_engine": "ready",
+        "sqlite_storage": "ready",
+        "llm_extractor": "configured" if os.getenv("OPENAI_API_KEY") else "deterministic_fallback",
+    }
+
+
+@app.post("/api/analyze", response_model=FullAnalysisResponse)
+def analyze_endpoint(
+    request: ContextWarRequest,
+    http_request: Request,
+    save: bool = Query(default=True),
+) -> FullAnalysisResponse:
+    """Run full 4-layer analysis and return complete trace for UI & audit."""
+    user = get_optional_user(http_request)
+    if user and user["role"] == RoleType.VIEWER.value:
+        raise HTTPException(status_code=403, detail="Viewers have read-only access and cannot run new analyses.")
+    req_id = new_request_id()
+    timings: dict[str, float] = {}
+    full = run_full_pipeline(request, request_id=req_id, timings_out=timings)
+    if save:
+        docs_dump = [d.model_dump() for d in request.documents]
+        analysis_dump = full.model_dump(mode="json")
+        save_case_result(
+            case_id=request.case_id,
+            question=request.question,
+            decision=full.decision.value,
+            evidence=full.evidence,
+            documents=docs_dump,
+            analysis_dict=analysis_dump,
+            owner_user_id=user["id"] if user else None,
+            org_id=user.get("org_id") if user else None,
+        )
+        save_decision_run(
+            request_id=req_id,
+            case_id=request.case_id,
+            question=request.question,
+            documents=docs_dump,
+            analysis_dict=analysis_dump,
+            timings_ms=timings,
+        )
+    return full
+
+
+@app.post("/api/score", response_model=ScoreResult)
+def score_endpoint(request: ScoreRequest) -> ScoreResult:
+    """Evaluate a submission against expected decision and evidence."""
+    return score_submission(request)
+
+
+@app.post("/api/assistant", response_model=AssistantResponse)
+def assistant_endpoint(request: AssistantRequest) -> AssistantResponse:
+    """Contextual AI assistant grounded strictly in deterministic analysis output."""
+    return ask_assistant(request)
+
+
+@app.get("/api/cases")
+def list_cases(http_request: Request) -> dict[str, Any]:
+    """Return dashboard statistics and recent analyzed cases scoped to current user/org."""
+    user = get_optional_user(http_request)
+    return get_dashboard_summary(user=user)
+
+
+@app.get("/api/cases/{record_id}")
+def get_case(record_id: int, http_request: Request) -> dict[str, Any]:
+    """Fetch a single saved case by database ID with authorization check."""
+    user = get_optional_user(http_request)
+    record = get_case_by_id(record_id, user=user)
+    if not record:
+        raise HTTPException(status_code=404, detail="Case record not found")
+    if record.get("_forbidden"):
+        raise HTTPException(status_code=403, detail="Unauthorized: case belongs to another user or organization.")
+    return record
+
+
+@app.get("/api/demo/asha-nexa")
+def get_asha_nexa_demo() -> dict[str, Any]:
+    """Return the Asha / Nexa live demonstration baseline packet."""
+    return {
+        "case_id": "DEMO-ASHA-NEXA",
+        "question": "Does Asha qualify for the Nexa campus placement drive?",
+        "documents": [
+            {"id": "D1", "text": "Nexa requires CGPA >= 7.0 and zero active backlogs."},
+            {"id": "D2", "text": "A draft policy requires CGPA >= 7.5."},
+            {"id": "D3", "text": "Asha has a CGPA of 7.2."},
+            {"id": "D5", "text": "Asha has zero active backlogs."},
+        ],
+        "expected": {
+            "decision": "eligible",
+            "evidence": ["D1", "D3", "D5"],
+        },
+        "experiments": [
+            {
+                "id": "exp1",
+                "label": "Experiment 1: Lower CGPA to 6.8",
+                "description": "Change D3 CGPA from 7.2 to 6.8 -> Expect INELIGIBLE with [D1, D3].",
+                "documents": [
+                    {"id": "D1", "text": "Nexa requires CGPA >= 7.0 and zero active backlogs."},
+                    {"id": "D2", "text": "A draft policy requires CGPA >= 7.5."},
+                    {"id": "D3", "text": "Asha has a CGPA of 6.8."},
+                    {"id": "D5", "text": "Asha has zero active backlogs."},
+                ],
+                "expected": {"decision": "ineligible", "evidence": ["D1", "D3"]},
+            },
+            {
+                "id": "exp2",
+                "label": "Experiment 2: Restore D3 & Remove D5",
+                "description": "Restore D3 to 7.2 and remove D5 (backlogs unknown) -> Expect INSUFFICIENT_INFO.",
+                "documents": [
+                    {"id": "D1", "text": "Nexa requires CGPA >= 7.0 and zero active backlogs."},
+                    {"id": "D2", "text": "A draft policy requires CGPA >= 7.5."},
+                    {"id": "D3", "text": "Asha has a CGPA of 7.2."},
+                ],
+                "expected": {"decision": "insufficient_info", "evidence": ["D1"]},
+            },
+        ],
+    }
+
+
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+    @app.get("/")
+    def serve_index() -> FileResponse:
+        return FileResponse(str(FRONTEND_DIR / "index.html"))

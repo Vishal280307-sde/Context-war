@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Runtime Data & Uploaded Files
+data/context_war.db
+data/library_files/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
