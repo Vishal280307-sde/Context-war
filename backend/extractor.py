@@ -221,6 +221,20 @@ def _classify_authority(text: str) -> AuthorityType:
     if any(m in lower for m in unofficial_markers):
         return AuthorityType.UNOFFICIAL_NOISE
 
+    assumption_patterns = [
+        r"\bassume\b",
+        r"\bassumed\s+to\s+be\b",
+        r"\bif\s+not\s+(?:mentioned|specified|provided|stated|present)\b",
+        r"\bif\s+(?:missing|omitted|absent|unavailable)\b",
+        r"\btreat\s+missing\b",
+        r"\bdefault\s+to\b",
+        r"\bhypothetical\b",
+        r"\bpresume\b",
+        r"\bsuppose\b",
+    ]
+    if any(re.search(pat, lower) for pat in assumption_patterns):
+        return AuthorityType.UNOFFICIAL_NOISE
+
     correction_markers = [
         "official correction", "corrigendum", "rectification", "revised record",
         "correction:", "corrects ", "erratum", "registrar correction",
@@ -253,7 +267,11 @@ def _classify_authority(text: str) -> AuthorityType:
         "zero active backlogs", "at most", "unless",
     ]
     # Ensure it's not just a student record
-    student_markers = ["has a cgpa", "has zero", "has 0", "cgpa is", "roll ", "transcript", "grade sheet"]
+    student_markers = [
+        "has a cgpa", "has cgpa", "has zero", "has 0", "cgpa is",
+        "official record", "student record", "academic record",
+        "roll ", "transcript", "grade sheet", "marksheet", "mark sheet",
+    ]
     if any(m in lower for m in policy_markers) and not any(s in lower for s in student_markers):
         return AuthorityType.FINAL_POLICY
 
@@ -867,7 +885,7 @@ def _extract_student_facts(
 def _extract_temporal(doc_id: str, text: str, authority: AuthorityType) -> TemporalInfo:
     ts_str, ts_epoch = _parse_timestamp_epoch(text)
     target_match = re.search(
-        r"\b(?:corrects|supersedes|modifies|amends|updates|replaces|to)\s+(D\d+|DOC[-_]?\d+)\b",
+        r"\b(?:corrects|correcting|supersedes|superseding|modifies|modifying|amends|amending|updates|updating|replaces|replacing|rectifies|rectifying|to|of)\s+(D\d+|DOC[-_]?\d+)\b",
         text,
         re.IGNORECASE,
     )

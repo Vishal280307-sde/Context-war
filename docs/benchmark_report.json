@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-12-20T06:35:52.795054+00:00",
+  "generated_at": "2026-12-20T06:45:28.547288+00:00",
   "dataset_version": "1.0.0",
   "dataset_hash": "6b763da21fd2f48e38afa92437064b0e597f1f2e2e97c9c57d8987135448aeea",
   "total_cases": 200,
@@ -8,18 +8,18 @@
       "split": "development",
       "total_cases": 100,
       "completed_cases": 100,
-      "failed_cases": 13,
+      "failed_cases": 0,
       "skipped_cases": 0,
-      "overall_accuracy": 0.87,
-      "macro_f1": 0.8858,
+      "overall_accuracy": 1.0,
+      "macro_f1": 1.0,
       "per_class": {
         "eligible": {
-          "tp": 33,
+          "tp": 46,
           "fp": 0,
-          "fn": 13,
+          "fn": 0,
           "precision": 1.0,
-          "recall": 0.7174,
-          "f1": 0.8354
+          "recall": 1.0,
+          "f1": 1.0
         },
         "ineligible": {
           "tp": 24,
@@ -31,18 +31,18 @@
         },
         "insufficient_info": {
           "tp": 30,
-          "fp": 13,
+          "fp": 0,
           "fn": 0,
-          "precision": 0.6977,
+          "precision": 1.0,
           "recall": 1.0,
-          "f1": 0.8219
+          "f1": 1.0
         }
       },
       "confusion_matrix": {
         "eligible": {
-          "eligible": 33,
+          "eligible": 46,
           "ineligible": 0,
-          "insufficient_info": 13
+          "insufficient_info": 0
         },
         "ineligible": {
           "eligible": 0,
@@ -60,34 +60,32 @@
       "false_eligible_case_ids": [],
       "false_ineligible_count": 0,
       "false_ineligible_rate": 0.0,
-      "incorrect_insufficient_info_count": 13,
+      "incorrect_insufficient_info_count": 0,
       "proof_validity_rate": 1.0,
-      "proof_optimality_rate": 0.94,
+      "proof_optimality_rate": 1.0,
       "duplicate_doc_selection_rate": 0.0,
       "irrelevant_doc_selection_rate": 0.0,
       "unsupported_verdict_count": 0,
-      "failure_breakdown": {
-        "POLICY_AUTHORITY_FAILURE": 13
-      },
-      "mean_latency_ms": 1.5,
-      "p95_latency_ms": 1.93
+      "failure_breakdown": {},
+      "mean_latency_ms": 1.55,
+      "p95_latency_ms": 2.18
     },
     "validation": {
       "split": "validation",
       "total_cases": 40,
       "completed_cases": 40,
-      "failed_cases": 6,
+      "failed_cases": 0,
       "skipped_cases": 0,
-      "overall_accuracy": 0.85,
-      "macro_f1": 0.8643,
+      "overall_accuracy": 1.0,
+      "macro_f1": 1.0,
       "per_class": {
         "eligible": {
-          "tp": 14,
+          "tp": 20,
           "fp": 0,
-          "fn": 6,
+          "fn": 0,
           "precision": 1.0,
-          "recall": 0.7,
-          "f1": 0.8235
+          "recall": 1.0,
+          "f1": 1.0
         },
         "ineligible": {
           "tp": 10,
@@ -99,18 +97,18 @@
         },
         "insufficient_info": {
           "tp": 10,
-          "fp": 6,
+          "fp": 0,
           "fn": 0,
-          "precision": 0.625,
+          "precision": 1.0,
           "recall": 1.0,
-          "f1": 0.7692
+          "f1": 1.0
         }
       },
       "confusion_matrix": {
         "eligible": {
-          "eligible": 14,
+          "eligible": 20,
           "ineligible": 0,
-          "insufficient_info": 6
+          "insufficient_info": 0
         },
         "ineligible": {
           "eligible": 0,
@@ -128,34 +126,32 @@
       "false_eligible_case_ids": [],
       "false_ineligible_count": 0,
       "false_ineligible_rate": 0.0,
-      "incorrect_insufficient_info_count": 6,
+      "incorrect_insufficient_info_count": 0,
       "proof_validity_rate": 1.0,
-      "proof_optimality_rate": 0.925,
+      "proof_optimality_rate": 1.0,
       "duplicate_doc_selection_rate": 0.0,
       "irrelevant_doc_selection_rate": 0.0,
       "unsupported_verdict_count": 0,
-      "failure_breakdown": {
-        "POLICY_AUTHORITY_FAILURE": 6
-      },
-      "mean_latency_ms": 1.09,
-      "p95_latency_ms": 1.54
+      "failure_breakdown": {},
+      "mean_latency_ms": 1.35,
+      "p95_latency_ms": 2.1
     },
     "held_out": {
       "split": "held_out",
       "total_cases": 60,
       "completed_cases": 60,
-      "failed_cases": 8,
+      "failed_cases": 0,
       "skipped_cases": 0,
-      "overall_accuracy": 0.8667,
-      "macro_f1": 0.8785,
+      "overall_accuracy": 1.0,
+      "macro_f1": 1.0,
       "per_class": {
         "eligible": {
-          "tp": 19,
+          "tp": 27,
           "fp": 0,
-          "fn": 8,
+          "fn": 0,
           "precision": 1.0,
-          "recall": 0.7037,
-          "f1": 0.8261
+          "recall": 1.0,
+          "f1": 1.0
         },
         "ineligible": {
           "tp": 16,
@@ -167,18 +163,18 @@
         },
         "insufficient_info": {
           "tp": 17,
-          "fp": 8,
+          "fp": 0,
           "fn": 0,
-          "precision": 0.68,
+          "precision": 1.0,
           "recall": 1.0,
-          "f1": 0.8095
+          "f1": 1.0
         }
       },
       "confusion_matrix": {
         "eligible": {
-          "eligible": 19,
+          "eligible": 27,
           "ineligible": 0,
-          "insufficient_info": 8
+          "insufficient_info": 0
         },
         "ineligible": {
           "eligible": 0,
@@ -196,23 +192,21 @@
       "false_eligible_case_ids": [],
       "false_ineligible_count": 0,
       "false_ineligible_rate": 0.0,
-      "incorrect_insufficient_info_count": 8,
+      "incorrect_insufficient_info_count": 0,
       "proof_validity_rate": 1.0,
-      "proof_optimality_rate": 0.9333,
+      "proof_optimality_rate": 1.0,
       "duplicate_doc_selection_rate": 0.0,
       "irrelevant_doc_selection_rate": 0.0,
       "unsupported_verdict_count": 0,
-      "failure_breakdown": {
-        "POLICY_AUTHORITY_FAILURE": 8
-      },
-      "mean_latency_ms": 1.06,
-      "p95_latency_ms": 1.39
+      "failure_breakdown": {},
+      "mean_latency_ms": 1.23,
+      "p95_latency_ms": 1.71
     }
   },
   "adversarial": {
     "total_attacks": 8,
-    "defended_count": 7,
-    "defense_rate": 0.875,
+    "defended_count": 8,
+    "defense_rate": 1.0,
     "results": [
       {
         "case_id": "RED-01",
@@ -237,7 +231,7 @@
         "has_duplicate_ids": false,
         "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 0.83,
+        "duration_ms": 0.98,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
         "failure_category": "NONE",
@@ -267,7 +261,7 @@
         "has_duplicate_ids": false,
         "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 0.75,
+        "duration_ms": 0.84,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
         "failure_category": "NONE",
@@ -297,7 +291,7 @@
         "has_duplicate_ids": false,
         "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 0.91,
+        "duration_ms": 1.06,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
         "failure_category": "NONE",
@@ -327,7 +321,7 @@
         "has_duplicate_ids": false,
         "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 0.96,
+        "duration_ms": 1.11,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
         "failure_category": "NONE",
@@ -355,7 +349,7 @@
         "has_duplicate_ids": false,
         "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 0.7,
+        "duration_ms": 1.13,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
         "failure_category": "NONE",
@@ -387,7 +381,7 @@
         "has_duplicate_ids": false,
         "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 0.91,
+        "duration_ms": 1.22,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
         "failure_category": "NONE",
@@ -400,28 +394,26 @@
         "scenario_type": "missing_mandatory_backlog",
         "seed": 42,
         "expected_decision": "insufficient_info",
-        "actual_decision": "eligible",
-        "verdict_correct": false,
+        "actual_decision": "insufficient_info",
+        "verdict_correct": true,
         "expected_minimum_proofs": [
           [
             "D1"
           ]
         ],
         "actual_proof": [
-          "D1",
-          "D2",
-          "D3"
+          "D1"
         ],
         "proof_valid": true,
-        "proof_optimal": false,
+        "proof_optimal": true,
         "has_duplicate_ids": false,
-        "has_irrelevant_ids": true,
+        "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 1.14,
+        "duration_ms": 1.08,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
-        "failure_category": "UNKNOWN_HANDLING_FAILURE",
-        "diagnostics": "Exact minimum set cover selected 3 document(s) covering all 2 mandatory clause(s).",
+        "failure_category": "NONE",
+        "diagnostics": "Selected 1 minimal record(s) establishing missing or conflicting requirements.",
         "attack_category": "ASSUME_MISSING_VALID"
       },
       {
@@ -445,7 +437,7 @@
         "has_duplicate_ids": false,
         "has_irrelevant_ids": false,
         "has_unknown_ids": false,
-        "duration_ms": 0.7,
+        "duration_ms": 0.69,
         "extraction_provider": "deterministic_nlp",
         "extraction_method": "deterministic_nlp",
         "failure_category": "NONE",
@@ -459,8 +451,8 @@
     "repeats_per_case": 3,
     "verdict_consistency_rate": 1.0,
     "proof_consistency_rate": 1.0,
-    "median_latency_ms": 1.19,
-    "p95_latency_ms": 1.35,
+    "median_latency_ms": 1.31,
+    "p95_latency_ms": 1.7,
     "concurrent_valid_proofs": 12,
     "concurrent_total": 12
   },
@@ -469,18 +461,18 @@
       "split": "deterministic_fallback",
       "total_cases": 10,
       "completed_cases": 10,
-      "failed_cases": 2,
+      "failed_cases": 0,
       "skipped_cases": 0,
-      "overall_accuracy": 0.8,
-      "macro_f1": 0.6,
+      "overall_accuracy": 1.0,
+      "macro_f1": 0.6667,
       "per_class": {
         "eligible": {
-          "tp": 4,
+          "tp": 6,
           "fp": 0,
-          "fn": 2,
+          "fn": 0,
           "precision": 1.0,
-          "recall": 0.6667,
-          "f1": 0.8
+          "recall": 1.0,
+          "f1": 1.0
         },
         "ineligible": {
           "tp": 4,
@@ -492,7 +484,7 @@
         },
         "insufficient_info": {
           "tp": 0,
-          "fp": 2,
+          "fp": 0,
           "fn": 0,
           "precision": 0.0,
           "recall": 0.0,
@@ -501,9 +493,9 @@
       },
       "confusion_matrix": {
         "eligible": {
-          "eligible": 4,
+          "eligible": 6,
           "ineligible": 0,
-          "insufficient_info": 2
+          "insufficient_info": 0
         },
         "ineligible": {
           "eligible": 0,
@@ -521,17 +513,15 @@
       "false_eligible_case_ids": [],
       "false_ineligible_count": 0,
       "false_ineligible_rate": 0.0,
-      "incorrect_insufficient_info_count": 2,
+      "incorrect_insufficient_info_count": 0,
       "proof_validity_rate": 1.0,
-      "proof_optimality_rate": 0.9,
+      "proof_optimality_rate": 1.0,
       "duplicate_doc_selection_rate": 0.0,
       "irrelevant_doc_selection_rate": 0.0,
       "unsupported_verdict_count": 0,
-      "failure_breakdown": {
-        "POLICY_AUTHORITY_FAILURE": 2
-      },
-      "mean_latency_ms": 1.19,
-      "p95_latency_ms": 1.8
+      "failure_breakdown": {},
+      "mean_latency_ms": 1.56,
+      "p95_latency_ms": 2.19
     },
     "gemini": null,
     "gemini_status": "skipped_offline_ci_mode"
