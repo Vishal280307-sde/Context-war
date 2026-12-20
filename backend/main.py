@@ -323,11 +323,21 @@ def observability_metrics_endpoint() -> dict[str, Any]:
 @app.get("/api/observability/health")
 def observability_health_endpoint() -> dict[str, Any]:
     """Detailed health check for deterministic engine, storage, OCR, and LLM providers."""
+    from .db import get_db_diagnostics
+
     llm_diag = get_llm_provider_diagnostics()
+    db_diag = get_db_diagnostics(deep_integrity=False)
+    overall = "ok" if db_diag.get("accessible") else "degraded"
     return {
-        "status": "ok",
+        "status": overall,
         "deterministic_engine": "ready",
-        "sqlite_storage": "ready",
+        "sqlite_storage": "ready" if db_diag.get("accessible") else "error",
+        "database_diagnostics": {
+            "schema_version": db_diag.get("schema_version"),
+            "journal_mode": db_diag.get("journal_mode"),
+            "foreign_keys": db_diag.get("foreign_keys"),
+            "busy_timeout_ms": db_diag.get("busy_timeout_ms"),
+        },
         "ocr_engine": "rapidocr_onnxruntime",
         "llm_extractor": llm_diag["active_provider"],
         "llm_diagnostics": llm_diag,

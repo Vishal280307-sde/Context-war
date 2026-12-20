@@ -7,10 +7,11 @@ import logging
 import sqlite3
 import uuid
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Optional
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "context_war.db"
+from .db import DB_PATH, connect
+
+__all__ = ["DB_PATH"]
 
 logger = logging.getLogger("context_war.observability")
 if not logger.handlers:
@@ -21,30 +22,7 @@ if not logger.handlers:
 
 
 def _get_conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS telemetry_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            request_id TEXT NOT NULL,
-            case_id TEXT NOT NULL,
-            status TEXT NOT NULL,
-            decision TEXT,
-            error_category TEXT,
-            error_message TEXT,
-            extraction_ms REAL NOT NULL DEFAULT 0,
-            resolution_ms REAL NOT NULL DEFAULT 0,
-            evaluation_ms REAL NOT NULL DEFAULT 0,
-            optimization_ms REAL NOT NULL DEFAULT 0,
-            total_ms REAL NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-    conn.commit()
-    return conn
+    return connect()
 
 
 def new_request_id() -> str:

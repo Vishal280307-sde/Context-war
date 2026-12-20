@@ -24,7 +24,9 @@ from .security_config import (
     validate_password_strength,
 )
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "context_war.db"
+from .db import DB_PATH, connect
+
+__all__ = ["DB_PATH"]
 
 ACCESS_TTL_SECONDS = 3600  # 1 hour
 REFRESH_TTL_SECONDS = 7 * 24 * 3600  # 7 days
@@ -175,77 +177,7 @@ def _hash_token(raw_token: str) -> str:
 # --- Database Setup ---
 
 def _get_conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-    conn.executescript(
-        """
-        CREATE TABLE IF NOT EXISTS organizations (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            org_uid TEXT UNIQUE NOT NULL,
-            name TEXT NOT NULL,
-            official_email TEXT UNIQUE NOT NULL,
-            org_type TEXT NOT NULL,
-            contact_phone TEXT,
-            verification_status TEXT NOT NULL DEFAULT 'PENDING_VERIFICATION',
-            verification_note TEXT,
-            created_at TEXT NOT NULL
-        );
-
-        CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_uid TEXT UNIQUE NOT NULL,
-            email TEXT UNIQUE NOT NULL,
-            full_name TEXT NOT NULL,
-            password_hash TEXT NOT NULL,
-            password_salt TEXT NOT NULL,
-            account_type TEXT NOT NULL,
-            role TEXT NOT NULL,
-            org_id INTEGER,
-            institution TEXT,
-            designation TEXT,
-            email_verified INTEGER NOT NULL DEFAULT 0,
-            failed_attempts INTEGER NOT NULL DEFAULT 0,
-            locked_until REAL NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (org_id) REFERENCES organizations(id)
-        );
-
-        CREATE TABLE IF NOT EXISTS sessions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            access_hash TEXT UNIQUE NOT NULL,
-            refresh_hash TEXT UNIQUE NOT NULL,
-            access_expires_at REAL NOT NULL,
-            refresh_expires_at REAL NOT NULL,
-            revoked INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id)
-        );
-
-        CREATE TABLE IF NOT EXISTS verification_tokens (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER NOT NULL,
-            purpose TEXT NOT NULL,
-            token_hash TEXT UNIQUE NOT NULL,
-            expires_at REAL NOT NULL,
-            used INTEGER NOT NULL DEFAULT 0,
-            created_at TEXT NOT NULL,
-            FOREIGN KEY (user_id) REFERENCES users(id)
-        );
-
-        CREATE TABLE IF NOT EXISTS auth_audit_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            org_id INTEGER,
-            event TEXT NOT NULL,
-            detail TEXT,
-            created_at TEXT NOT NULL
-        );
-        """
-    )
-    conn.commit()
-    return conn
+    return connect()
 
 
 def _log_auth_event(

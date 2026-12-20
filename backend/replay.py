@@ -17,7 +17,9 @@ from .pipeline import run_full_pipeline
 from .resolver import resolve_authority
 from .schemas import ContextWarRequest, DocumentInput, ExtractionResult, FullAnalysisResponse
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "context_war.db"
+from .db import DB_PATH, connect
+
+__all__ = ["DB_PATH"]
 
 EXTRACTION_SCHEMA_VERSION = "1.1.0"
 DECISION_ENGINE_VERSION = "1.1.0"
@@ -25,33 +27,7 @@ POLICY_RESOLUTION_VERSION = "1.1.0"
 
 
 def _get_conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS decision_runs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            request_id TEXT UNIQUE NOT NULL,
-            case_id TEXT NOT NULL,
-            parent_request_id TEXT,
-            question TEXT NOT NULL,
-            documents_json TEXT NOT NULL,
-            doc_hashes_json TEXT NOT NULL,
-            extraction_schema_version TEXT NOT NULL,
-            extraction_model TEXT NOT NULL,
-            engine_version TEXT NOT NULL,
-            policy_resolution_version TEXT NOT NULL,
-            decision TEXT NOT NULL,
-            evidence_json TEXT NOT NULL,
-            analysis_json TEXT NOT NULL,
-            timings_json TEXT NOT NULL,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-    conn.commit()
-    return conn
+    return connect()
 
 
 def compute_document_hashes(documents: list[dict[str, Any]]) -> dict[str, str]:

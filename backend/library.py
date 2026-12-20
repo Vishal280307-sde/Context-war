@@ -17,8 +17,8 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+from .db import DB_PATH, connect
 from .doc_ingestion import ingest_document_bytes, validate_file_signature
-from .storage import DB_PATH
 
 LIBRARY_FILES_DIR = Path(__file__).resolve().parent.parent / "data" / "library_files"
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -98,48 +98,7 @@ class LibraryUpdateRequest(BaseModel):
 
 
 def _get_conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS library_documents (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            owner_user_id INTEGER NOT NULL,
-            doc_code TEXT NOT NULL,
-            name TEXT NOT NULL,
-            original_filename TEXT NOT NULL,
-            category TEXT NOT NULL,
-            file_type TEXT NOT NULL,
-            mime_type TEXT NOT NULL,
-            size_bytes INTEGER NOT NULL,
-            content_hash TEXT NOT NULL,
-            storage_rel_path TEXT NOT NULL,
-            verification_status TEXT NOT NULL DEFAULT 'Unverified',
-            extracted_text TEXT NOT NULL DEFAULT '',
-            extraction_status TEXT NOT NULL DEFAULT 'pending',
-            detected_category TEXT NOT NULL DEFAULT 'Unknown / Unclassified',
-            extraction_json TEXT NOT NULL DEFAULT '{}',
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        )
-        """
-    )
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(library_documents)").fetchall()}
-    if "extraction_status" not in cols:
-        conn.execute("ALTER TABLE library_documents ADD COLUMN extraction_status TEXT NOT NULL DEFAULT 'pending'")
-    if "detected_category" not in cols:
-        conn.execute("ALTER TABLE library_documents ADD COLUMN detected_category TEXT NOT NULL DEFAULT 'Unknown / Unclassified'")
-    if "extraction_json" not in cols:
-        conn.execute("ALTER TABLE library_documents ADD COLUMN extraction_json TEXT NOT NULL DEFAULT '{}'")
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_library_owner ON library_documents(owner_user_id)"
-    )
-    conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_library_owner_hash ON library_documents(owner_user_id, content_hash)"
-    )
-    conn.commit()
-    return conn
+    return connect()
 
 
 def _safe_filename(raw_name: str) -> str:
@@ -254,7 +213,13 @@ def upload_library_document(
         owner_dir.mkdir(parents=True, exist_ok=True)
         disk_name = f"{uuid.uuid4().hex}{ext}"
         disk_path = owner_dir / disk_name
-        disk_path.write_bytes(raw_bytes)
+        tmp_path = owner_dir / f".{disk_name}.tmp"
+        try:
+            tmp_path.write_bytes(raw_bytes)
+            os.replace(str(tmp_path), str(disk_path))
+        except Exception:
+            tmp_path.unlink(missing_ok=True)
+            raise
         rel_path = f"user_{owner_id}/{disk_name}"
 
         now = datetime.now(timezone.utc).isoformat()

@@ -5,40 +5,15 @@ from __future__ import annotations
 import json
 import sqlite3
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Optional
 
-DB_PATH = Path(__file__).resolve().parent.parent / "data" / "context_war.db"
+from .db import DB_PATH, connect
+
+__all__ = ["DB_PATH"]
 
 
 def _get_conn() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(DB_PATH))
-    conn.row_factory = sqlite3.Row
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS cases (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            case_id TEXT NOT NULL,
-            question TEXT NOT NULL,
-            decision TEXT NOT NULL,
-            evidence_json TEXT NOT NULL,
-            doc_count INTEGER NOT NULL,
-            analysis_json TEXT NOT NULL,
-            documents_json TEXT NOT NULL,
-            owner_user_id INTEGER,
-            org_id INTEGER,
-            created_at TEXT NOT NULL
-        )
-        """
-    )
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(cases)").fetchall()}
-    if "owner_user_id" not in cols:
-        conn.execute("ALTER TABLE cases ADD COLUMN owner_user_id INTEGER")
-    if "org_id" not in cols:
-        conn.execute("ALTER TABLE cases ADD COLUMN org_id INTEGER")
-    conn.commit()
-    return conn
+    return connect()
 
 
 def save_case_result(
