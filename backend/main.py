@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import time
 from collections import defaultdict
@@ -10,7 +11,7 @@ from typing import Any, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .assistant import ask_assistant
@@ -464,9 +465,36 @@ def get_asha_nexa_demo() -> dict[str, Any]:
     }
 
 
+_ASSET_HASH_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
+def _get_asset_version(filename: str) -> str:
+    """Return a short content hash for cache-busting, cached by (mtime_ns, size)."""
+    path = FRONTEND_DIR / filename
+    try:
+        st = path.stat()
+    except OSError:
+        return "1"
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _ASSET_HASH_CACHE.get(filename)
+    if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+        return cached[2]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+    _ASSET_HASH_CACHE[filename] = (sig[0], sig[1], digest)
+    return digest
+
+
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
-    @app.get("/")
-    def serve_index() -> FileResponse:
-        return FileResponse(str(FRONTEND_DIR / "index.html"))
+    @app.get("/", response_class=HTMLResponse)
+    def serve_index() -> HTMLResponse:
+        html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+        css_ver = _get_asset_version("styles.css")
+        js_ver = _get_asset_version("app.js")
+        html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_ver}"')
+        html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_ver}"')
+        return HTMLResponse(
+            content=html,
+            headers={"Cache-Control": "no-cache"},
+        )

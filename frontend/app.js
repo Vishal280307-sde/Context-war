@@ -1094,11 +1094,12 @@ function renderDnaTab(tab) {
   if (tab === "authority") {
     const trail = dna.authority_trail;
     container.innerHTML = `
-      <div class="table-wrap">
-        <table class="data-table">
+      <div class="authority-scroll-hint help-text">Scroll horizontally on narrow screens to view all 9 columns. Click or press Enter on any row to inspect evidence.</div>
+      <div class="table-wrap authority-table-wrap" role="region" aria-label="Authority trail table" tabindex="0">
+        <table class="data-table authority-table">
           <thead>
             <tr>
-              <th>Doc ID</th>
+              <th class="authority-sticky-col">Doc ID</th>
               <th>Source Type</th>
               <th>Claimed Issuer</th>
               <th>Approval</th>
@@ -1113,16 +1114,16 @@ function renderDnaTab(tab) {
             ${trail.documents
               .map(
                 (d) => `
-              <tr onclick="inspectEvidence('${escapeHtml(d.doc_id)}')" style="cursor:pointer;">
-                <td class="mono"><strong>${escapeHtml(d.doc_id)}</strong></td>
-                <td><span class="auth-badge auth-${d.source_type}">${d.source_type}</span></td>
+              <tr tabindex="0" role="button" aria-label="Inspect ${escapeHtml(d.doc_id)}" onclick="inspectEvidence('${escapeHtml(d.doc_id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();inspectEvidence('${escapeHtml(d.doc_id)}');}" style="cursor:pointer;">
+                <td class="mono authority-sticky-col"><strong>${escapeHtml(d.doc_id)}</strong></td>
+                <td><span class="auth-badge auth-${d.source_type}">${escapeHtml(d.source_type.replace(/_/g, " "))}</span></td>
                 <td>${escapeHtml(d.claimed_issuing_authority)}</td>
                 <td>${escapeHtml(d.approval_status)}</td>
                 <td><span class="badge ${d.verification_status === "Verified" ? "badge-eligible" : d.verification_status === "Invalid" ? "badge-ineligible" : "badge-insufficient_info"}">${escapeHtml(d.verification_status)}</span></td>
                 <td class="mono">${escapeHtml(d.effective_date)}</td>
                 <td>${escapeHtml(d.target_entity)}<br><span class="help-text">${escapeHtml(d.applicable_scope)}</span></td>
-                <td class="mono" style="font-size:11px;">${d.relationships.length ? d.relationships.map((r) => `${r.source_doc_id} ${r.relation} ${r.target_doc_id}`).join("<br>") : "—"}</td>
-                <td><strong>${escapeHtml(d.resolution_outcome)}</strong>${d.in_minimum_proof ? ' <span class="badge badge-indigo">PROOF</span>' : ""}</td>
+                <td class="mono" style="font-size:11px;">${d.relationships.length ? d.relationships.map((r) => `${escapeHtml(r.source_doc_id)} ${escapeHtml(r.relation)} ${escapeHtml(r.target_doc_id)}`).join("<br>") : "—"}</td>
+                <td class="authority-outcome-cell"><strong>${escapeHtml(d.resolution_outcome)}</strong>${d.in_minimum_proof ? ' <span class="badge badge-indigo">PROOF</span>' : ""}</td>
               </tr>`
               )
               .join("")}

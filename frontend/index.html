@@ -16,7 +16,7 @@
     <!-- Fixed Vertical Left Sidebar (8 Existing Options in Exact Order) -->
     <aside id="sidebar" class="left-sidebar" aria-label="Primary navigation">
       <div class="sidebar-brand-row">
-        <div class="brand" onclick="switchView('dashboard')" role="button" tabindex="0">
+        <div class="brand" onclick="switchView('dashboard')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();switchView('dashboard');}" role="button" tabindex="0" aria-label="Context War Home — Go to Dashboard">
           <svg class="brand-svg" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
             <rect x="2.5" y="2.5" width="7" height="7" rx="1.5" stroke="#f97316" stroke-width="2"/>
             <rect x="14.5" y="2.5" width="7" height="7" rx="1.5" stroke="#9ca3af" stroke-width="1.75"/>
@@ -917,7 +917,7 @@
           </div>
           <div class="scorer-grid">
             <div class="form-group">
-              <label>Submitted Decision</label>
+              <label for="sc-sub-dec">Submitted Decision</label>
               <select id="sc-sub-dec">
                 <option value="eligible">eligible</option>
                 <option value="ineligible">ineligible</option>
@@ -925,7 +925,7 @@
               </select>
             </div>
             <div class="form-group">
-              <label>Expected Decision</label>
+              <label for="sc-exp-dec">Expected Decision</label>
               <select id="sc-exp-dec">
                 <option value="eligible">eligible</option>
                 <option value="ineligible">ineligible</option>
@@ -933,15 +933,15 @@
               </select>
             </div>
             <div class="form-group">
-              <label>Submitted Evidence IDs (comma-separated)</label>
+              <label for="sc-sub-ev">Submitted Evidence IDs (comma-separated)</label>
               <input id="sc-sub-ev" type="text" class="mono" value="D1, D3, D5" />
             </div>
             <div class="form-group">
-              <label>Expected Evidence IDs (comma-separated)</label>
+              <label for="sc-exp-ev">Expected Evidence IDs (comma-separated)</label>
               <input id="sc-exp-ev" type="text" class="mono" value="D1, D3, D5" />
             </div>
             <div class="form-group">
-              <label>Valid Packet Document IDs (comma-separated)</label>
+              <label for="sc-valid-ids">Valid Packet Document IDs (comma-separated)</label>
               <input id="sc-valid-ids" type="text" class="mono" value="D1, D2, D3, D5" />
             </div>
           </div>
