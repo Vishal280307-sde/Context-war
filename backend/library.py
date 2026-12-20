@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import json
 import os
 import re
 import sqlite3
@@ -16,6 +17,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 
+from .doc_ingestion import ingest_document_bytes, validate_file_signature
 from .storage import DB_PATH
 
 LIBRARY_FILES_DIR = Path(__file__).resolve().parent.parent / "data" / "library_files"
@@ -115,11 +117,21 @@ def _get_conn() -> sqlite3.Connection:
             storage_rel_path TEXT NOT NULL,
             verification_status TEXT NOT NULL DEFAULT 'Unverified',
             extracted_text TEXT NOT NULL DEFAULT '',
+            extraction_status TEXT NOT NULL DEFAULT 'pending',
+            detected_category TEXT NOT NULL DEFAULT 'Unknown / Unclassified',
+            extraction_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL
         )
         """
     )
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(library_documents)").fetchall()}
+    if "extraction_status" not in cols:
+        conn.execute("ALTER TABLE library_documents ADD COLUMN extraction_status TEXT NOT NULL DEFAULT 'pending'")
+    if "detected_category" not in cols:
+        conn.execute("ALTER TABLE library_documents ADD COLUMN detected_category TEXT NOT NULL DEFAULT 'Unknown / Unclassified'")
+    if "extraction_json" not in cols:
+        conn.execute("ALTER TABLE library_documents ADD COLUMN extraction_json TEXT NOT NULL DEFAULT '{}'")
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_library_owner ON library_documents(owner_user_id)"
     )
@@ -158,6 +170,10 @@ def _extract_best_effort_text(
 
 
 def _serialize_row(row: sqlite3.Row) -> dict[str, Any]:
+    try:
+        ext_info = json.loads(row["extraction_json"]) if row["extraction_json"] else {}
+    except (json.JSONDecodeError, TypeError):
+        ext_info = {}
     return {
         "id": row["id"],
         "doc_code": row["doc_code"],
@@ -170,6 +186,9 @@ def _serialize_row(row: sqlite3.Row) -> dict[str, Any]:
         "content_hash": row["content_hash"],
         "verification_status": row["verification_status"],
         "extracted_text": row["extracted_text"],
+        "extraction_status": row["extraction_status"],
+        "detected_category": row["detected_category"],
+        "extraction_details": ext_info,
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
     }
@@ -212,6 +231,10 @@ def upload_library_document(
             detail="File exceeds the 10 MB maximum upload limit.",
         )
 
+    sig_ok, sig_msg = validate_file_signature(raw_bytes, safe_name)
+    if not sig_ok:
+        raise HTTPException(status_code=400, detail=sig_msg)
+
     content_hash = hashlib.sha256(raw_bytes).hexdigest()
     owner_id = int(user["id"])
 
@@ -235,10 +258,29 @@ def upload_library_document(
         rel_path = f"user_{owner_id}/{disk_name}"
 
         now = datetime.now(timezone.utc).isoformat()
+        ingested = ingest_document_bytes(raw_bytes, safe_name, doc_id="LIB-PENDING")
         extracted = (
             req.extracted_text.strip()
             if req.extracted_text and req.extracted_text.strip()
-            else _extract_best_effort_text(raw_bytes, file_type, safe_name, req.category)
+            else (
+                ingested.extracted_summary_for_case.strip()
+                or f"Uploaded {file_type} document: {safe_name} (status: {ingested.extraction_status})"
+            )
+        )
+        ext_json_str = json.dumps(
+            {
+                "extraction_method": ingested.extraction_method,
+                "validation_status": ingested.validation_status,
+                "ocr_confidence": ingested.ocr_confidence,
+                "classification": ingested.classification.model_dump(),
+                "academic_fields": ingested.academic_fields.model_dump(),
+                "policy_fields": ingested.policy_fields.model_dump(),
+                "certificate_fields": ingested.certificate_fields.model_dump(),
+                "evidence_traces": [t.model_dump() for t in ingested.evidence_traces],
+                "review_reasons": ingested.review_reasons,
+                "errors": ingested.errors,
+                "page_count": len(ingested.pages),
+            }
         )
 
         cur = conn.execute(
@@ -246,8 +288,9 @@ def upload_library_document(
             INSERT INTO library_documents (
                 owner_user_id, doc_code, name, original_filename, category,
                 file_type, mime_type, size_bytes, content_hash, storage_rel_path,
-                verification_status, extracted_text, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Unverified', ?, ?, ?)
+                verification_status, extracted_text, extraction_status, detected_category,
+                extraction_json, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Unverified', ?, ?, ?, ?, ?, ?)
             """,
             (
                 owner_id,
@@ -261,15 +304,19 @@ def upload_library_document(
                 content_hash,
                 rel_path,
                 extracted,
+                ingested.extraction_status,
+                ingested.classification.predicted_category,
+                ext_json_str,
                 now,
                 now,
             ),
         )
         new_id = cur.lastrowid
         doc_code = f"LIB-{new_id:03d}"
+        ext_json_str = ext_json_str.replace('"LIB-PENDING"', json.dumps(doc_code))
         conn.execute(
-            "UPDATE library_documents SET doc_code = ? WHERE id = ?",
-            (doc_code, new_id),
+            "UPDATE library_documents SET doc_code = ?, extraction_json = ? WHERE id = ?",
+            (doc_code, ext_json_str, new_id),
         )
         conn.commit()
         row = conn.execute(
@@ -405,5 +452,59 @@ def delete_library_document(user: dict[str, Any], doc_id: int) -> dict[str, Any]
         )
         conn.commit()
         return {"deleted": True, "id": doc_id}
+    finally:
+        conn.close()
+
+
+def retry_library_document_extraction(user: dict[str, Any], doc_id: int) -> dict[str, Any]:
+    """Re-run multi-format extraction & OCR on an owned library document without cache."""
+    owner_id = int(user["id"])
+    conn = _get_conn()
+    try:
+        row = _get_owned_row(conn, doc_id, owner_id)
+        file_path = (LIBRARY_FILES_DIR / row["storage_rel_path"]).resolve()
+        root_dir = LIBRARY_FILES_DIR.resolve()
+        if not str(file_path).startswith(str(root_dir)) or not file_path.is_file():
+            raise HTTPException(status_code=404, detail="Document file is missing from storage.")
+        raw_bytes = file_path.read_bytes()
+        ingested = ingest_document_bytes(
+            raw_bytes, row["original_filename"], doc_id=row["doc_code"], use_cache=False
+        )
+        ext_json_str = json.dumps(
+            {
+                "extraction_method": ingested.extraction_method,
+                "validation_status": ingested.validation_status,
+                "ocr_confidence": ingested.ocr_confidence,
+                "classification": ingested.classification.model_dump(),
+                "academic_fields": ingested.academic_fields.model_dump(),
+                "policy_fields": ingested.policy_fields.model_dump(),
+                "certificate_fields": ingested.certificate_fields.model_dump(),
+                "evidence_traces": [t.model_dump() for t in ingested.evidence_traces],
+                "review_reasons": ingested.review_reasons,
+                "errors": ingested.errors,
+                "page_count": len(ingested.pages),
+            }
+        )
+        now = datetime.now(timezone.utc).isoformat()
+        conn.execute(
+            """
+            UPDATE library_documents
+            SET extracted_text = ?, extraction_status = ?, detected_category = ?,
+                extraction_json = ?, updated_at = ?
+            WHERE id = ? AND owner_user_id = ?
+            """,
+            (
+                ingested.extracted_summary_for_case,
+                ingested.extraction_status,
+                ingested.classification.predicted_category,
+                ext_json_str,
+                now,
+                doc_id,
+                owner_id,
+            ),
+        )
+        conn.commit()
+        updated = _get_owned_row(conn, doc_id, owner_id)
+        return _serialize_row(updated)
     finally:
         conn.close()

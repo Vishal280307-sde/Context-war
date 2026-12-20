@@ -377,20 +377,27 @@ function renderAnalysis() {
 
   // Result Banner with Decision Transition
   const banner = document.getElementById("result-banner");
-  banner.className = `result-banner state-${a.decision}`;
+  const isValidationFailed = a.verification_status === "failed";
+  const bannerState = isValidationFailed ? "insufficient_info" : a.decision;
+  banner.className = `result-banner state-${bannerState}`;
   void banner.offsetWidth;
   banner.classList.add("animate-decision");
   const badge = document.getElementById("result-badge");
-  badge.textContent = a.decision.toUpperCase();
+  badge.textContent = isValidationFailed
+    ? `${a.decision.toUpperCase()} · UNVERIFIED`
+    : a.decision.toUpperCase();
 
   const headlines = {
     eligible: "ELIGIBLE — All Mandatory Requirements Proven",
     ineligible: "INELIGIBLE — Disqualifying Evidence Established",
     insufficient_info: "INSUFFICIENT_INFO — Missing or Conflicting Evidence",
   };
-  document.getElementById("result-headline").textContent = headlines[a.decision];
+  document.getElementById("result-headline").textContent = isValidationFailed
+    ? "UNVERIFIED — Independent Proof Validation Failed"
+    : headlines[a.decision];
   document.getElementById("result-summary").textContent = a.evaluation.reason_summary;
-  document.getElementById("result-opt-note").textContent = a.optimization_note;
+  const pvStatus = a.proof_validation && a.proof_validation.status ? `Proof validation: ${a.proof_validation.status}. ` : "";
+  document.getElementById("result-opt-note").textContent = pvStatus + a.optimization_note;
 
   document.getElementById("result-evidence-pills").innerHTML = a.evidence
     .map((id, idx) => `<button class="ev-pill" style="animation-delay:${idx * 50}ms" onclick="inspectEvidence('${escapeHtml(id)}')">${escapeHtml(id)}</button>`)
@@ -2650,19 +2657,45 @@ function renderLibraryDocuments() {
   }
 
   grid.innerHTML = libraryState.documents
-    .map(
-      (doc) => `
+    .map((doc) => {
+      const extStatus = doc.extraction_status || "pending";
+      const extBadgeClass =
+        extStatus === "success"
+          ? "status-live"
+          : extStatus === "failed"
+          ? "status-failed"
+          : "status-neutral";
+      const extLabel =
+        extStatus === "success"
+          ? "Extracted"
+          : extStatus === "needs_review"
+          ? "Needs Review"
+          : extStatus === "partial"
+          ? "Partial"
+          : extStatus === "failed"
+          ? "Failed"
+          : "Pending";
+      const showRetry = extStatus === "needs_review" || extStatus === "partial" || extStatus === "failed";
+      const detectedHint =
+        doc.detected_category && doc.detected_category !== doc.category
+          ? `<span class="help-text">Detected: ${escapeHtml(doc.detected_category)}</span>`
+          : "";
+      return `
     <article class="lib-doc-card" data-doc-id="${doc.id}">
       <div class="lib-doc-head">
         <div class="lib-doc-id-row">
           <span class="doc-id-tag">${escapeHtml(doc.doc_code)}</span>
           <span class="badge badge-neutral mono">${escapeHtml(doc.file_type)}</span>
         </div>
-        <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <span class="status-pill ${extBadgeClass}">${extLabel}</span>
+          <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
+        </div>
       </div>
       <h4 class="lib-doc-title" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</h4>
       <div class="lib-doc-meta">
         <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
+        ${detectedHint}
         <span class="help-text mono">${formatBytes(doc.size_bytes)} &bull; ${formatLibDate(doc.created_at)}</span>
       </div>
       <div class="lib-doc-actions">
@@ -2670,10 +2703,11 @@ function renderLibraryDocuments() {
         <button type="button" class="btn btn-sm btn-ghost" onclick="downloadLibraryDoc(${doc.id})">Download</button>
         <button type="button" class="btn btn-sm btn-ghost" onclick="renameLibraryDoc(${doc.id})">Rename</button>
         <button type="button" class="btn btn-sm btn-ghost" onclick="recategorizeLibraryDoc(${doc.id})">Category</button>
+        ${showRetry ? `<button type="button" class="btn btn-sm btn-warning-outline" onclick="retryLibraryExtraction(${doc.id})">Retry Extract</button>` : ""}
         <button type="button" class="btn btn-sm btn-danger-outline" onclick="deleteLibraryDoc(${doc.id})">Delete</button>
       </div>
-    </article>`
-    )
+    </article>`;
+    })
     .join("");
 }
 
@@ -2812,13 +2846,36 @@ window.previewLibraryDoc = function (docId) {
     mediaPreview = `<img src="${contentUrl}" alt="${escapeHtml(doc.name)}" class="lib-preview-image" />`;
   }
 
+  const details = doc.extraction_details || {};
+  const traces = details.evidence_traces || [];
+  const reviewReasons = details.review_reasons || [];
+  const ocrLine =
+    details.ocr_confidence !== null && details.ocr_confidence !== undefined
+      ? `<span class="badge badge-neutral mono">OCR Conf: ${(details.ocr_confidence * 100).toFixed(0)}%</span>`
+      : "";
+  const reviewBlock = reviewReasons.length
+    ? `<div class="validation-msg" style="margin:10px 0;">${reviewReasons.map((r) => `<div>&bull; ${escapeHtml(r)}</div>`).join("")}</div>`
+    : "";
+  const traceBlock = traces.length
+    ? `<details style="margin:10px 0;"><summary class="help-text"><strong>Page-Level Evidence Traces (${traces.length})</strong></summary><ul class="help-text" style="padding-left:16px;">${traces
+        .map(
+          (t) =>
+            `<li><span class="mono">p.${t.page_number || 1}</span> <strong>${escapeHtml(t.field_name)}</strong>: ${escapeHtml(String(t.field_value))} (${escapeHtml(t.validation_status)})</li>`
+        )
+        .join("")}</ul></details>`
+    : "";
+
   body.innerHTML = `
     <div class="lib-preview-meta">
       <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
       <span class="badge badge-neutral mono">${escapeHtml(doc.file_type)} &bull; ${formatBytes(doc.size_bytes)}</span>
       <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
+      <span class="badge badge-neutral mono">Method: ${escapeHtml(details.extraction_method || "n/a")}</span>
+      ${ocrLine}
     </div>
+    ${reviewBlock}
     <div class="lib-preview-viewer">${mediaPreview}</div>
+    ${traceBlock}
     <div class="form-group" style="margin-top:14px;">
       <label for="lib-extracted-text-edit">Case Attachment Text / Summary</label>
       <textarea id="lib-extracted-text-edit" rows="4">${escapeHtml(doc.extracted_text || "")}</textarea>
@@ -2826,10 +2883,21 @@ window.previewLibraryDoc = function (docId) {
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
       <button type="button" class="btn btn-sm btn-primary" onclick="saveLibraryExtractedText(${doc.id})">Save Attachment Text</button>
+      <button type="button" class="btn btn-sm btn-ghost" onclick="retryLibraryExtraction(${doc.id})">Retry Extraction</button>
       <button type="button" class="btn btn-sm btn-ghost" onclick="downloadLibraryDoc(${doc.id})">Download Original</button>
     </div>
   `;
   openPanel("library-preview-drawer");
+};
+
+window.retryLibraryExtraction = async function (docId) {
+  const res = await fetch(`/api/library/documents/${docId}/retry-extraction`, { method: "POST" });
+  if (res.ok) {
+    await loadLibraryView();
+    if (document.getElementById("library-preview-drawer")?.classList.contains("open")) {
+      window.previewLibraryDoc(docId);
+    }
+  }
 };
 
 window.saveLibraryExtractedText = async function (docId) {

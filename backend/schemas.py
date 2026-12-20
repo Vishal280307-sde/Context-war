@@ -149,7 +149,7 @@ class ExtractionResult(BaseModel):
     question: str
     target_entity: TargetEntity
     documents: list[ExtractedDocument]
-    extraction_mode: Literal["llm", "deterministic_nlp"] = "deterministic_nlp"
+    extraction_mode: Literal["llm", "llm_gemini", "llm_openai", "deterministic_nlp"] = "deterministic_nlp"
 
 
 class ResolvedFact(BaseModel):
@@ -260,6 +260,8 @@ class FullAnalysisResponse(BaseModel):
     resolution: ResolutionResult
     evaluation: EvaluationResult
     optimization_note: str
+    verification_status: Literal["verified", "unverified", "failed"] = "verified"
+    proof_validation: dict[str, Any] = Field(default_factory=dict)
     expected_score: Optional[dict[str, Any]] = None
 
 
