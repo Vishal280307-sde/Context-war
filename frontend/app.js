@@ -161,18 +161,100 @@ function openPanel(id) {
 }
 
 // --- Dashboard ---
+function formatCaseTimestamp(value) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value).slice(0, 16);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function renderDecisionDistribution(stats) {
+  const svg = document.getElementById("decision-dist-svg");
+  const totalEl = document.getElementById("decision-dist-total");
+  const legendEl = document.getElementById("decision-dist-legend");
+  if (!svg || !totalEl || !legendEl) return;
+
+  const eligible = Number(stats.eligible || 0);
+  const ineligible = Number(stats.ineligible || 0);
+  const insufficient = Number(stats.insufficient_info || 0);
+  const sum = eligible + ineligible + insufficient;
+  const total = Number(stats.total ?? sum);
+  totalEl.textContent = total;
+
+  const r = 64;
+  const circumference = 2 * Math.PI * r;
+  const segments = [
+    { key: "eligible", label: "Eligible", count: eligible, color: "#10B981", dotClass: "dot-eligible" },
+    { key: "ineligible", label: "Ineligible", count: ineligible, color: "#EF4444", dotClass: "dot-ineligible" },
+    { key: "insufficient_info", label: "Insufficient Info", count: insufficient, color: "#F59E0B", dotClass: "dot-insufficient" },
+  ];
+
+  const baseCircle = `<circle cx="90" cy="90" r="${r}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="18"></circle>`;
+  if (sum <= 0) {
+    svg.innerHTML = baseCircle;
+    legendEl.innerHTML = `<p class="help-text">No cases analyzed yet. Distribution will appear once decisions are recorded.</p>`;
+    return;
+  }
+
+  let offset = 0;
+  const arcs = segments
+    .filter((s) => s.count > 0)
+    .map((s) => {
+      const frac = s.count / sum;
+      const dash = frac * circumference;
+      const pct = (frac * 100).toFixed(1);
+      const circle = `<circle cx="90" cy="90" r="${r}" fill="none" stroke="${s.color}" stroke-width="18" stroke-dasharray="${dash.toFixed(2)} ${circumference.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" stroke-linecap="butt" transform="rotate(-90 90 90)"><title>${escapeHtml(s.label)}: ${s.count} (${pct}%)</title></circle>`;
+      offset += dash;
+      return circle;
+    })
+    .join("");
+  svg.innerHTML = baseCircle + arcs;
+
+  legendEl.innerHTML = segments
+    .map((s) => {
+      const pct = sum > 0 ? `${((s.count / sum) * 100).toFixed(1)}%` : "—";
+      return `<div class="dist-legend-row">
+        <span class="dist-legend-label"><span class="status-dot ${s.dotClass}"></span>${escapeHtml(s.label)}</span>
+        <span class="dist-legend-meta mono"><strong>${s.count}</strong> <span>${pct}</span></span>
+      </div>`;
+    })
+    .join("");
+}
+
 async function loadDashboard() {
   try {
     const res = await fetch("/api/cases");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    document.getElementById("stat-total").textContent = data.stats.total;
-    document.getElementById("stat-eligible").textContent = data.stats.eligible;
-    document.getElementById("stat-ineligible").textContent = data.stats.ineligible;
-    document.getElementById("stat-insufficient").textContent = data.stats.insufficient_info;
+    const s = data.stats || {};
+    const total = Number(s.total || 0);
+    const eligible = Number(s.eligible || 0);
+    const ineligible = Number(s.ineligible || 0);
+    const insufficient = Number(s.insufficient_info || 0);
+
+    document.getElementById("stat-total").textContent = total;
+    document.getElementById("stat-eligible").textContent = eligible;
+    document.getElementById("stat-ineligible").textContent = ineligible;
+    document.getElementById("stat-insufficient").textContent = insufficient;
+
+    const pctText = (val) => (total > 0 ? `${((val / total) * 100).toFixed(1)}% of total` : "—");
+    const eligPctEl = document.getElementById("stat-eligible-pct");
+    const ineligPctEl = document.getElementById("stat-ineligible-pct");
+    const insuffPctEl = document.getElementById("stat-insufficient-pct");
+    if (eligPctEl) eligPctEl.textContent = pctText(eligible);
+    if (ineligPctEl) ineligPctEl.textContent = pctText(ineligible);
+    if (insuffPctEl) insuffPctEl.textContent = pctText(insufficient);
+
+    renderDecisionDistribution({ total, eligible, ineligible, insufficient_info: insufficient });
 
     const tbody = document.getElementById("recent-cases-body");
-    if (!data.recent_cases.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">No cases analyzed yet. Click "Analyze New Case" or load a sample scenario.</td></tr>`;
+    if (!data.recent_cases || !data.recent_cases.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No cases analyzed yet. Click "Analyze New Case" or load a sample scenario.</td></tr>`;
       return;
     }
     tbody.innerHTML = data.recent_cases
@@ -182,8 +264,9 @@ async function loadDashboard() {
         <td class="mono"><strong>${escapeHtml(c.case_id)}</strong></td>
         <td title="${escapeHtml(c.question)}">${escapeHtml(c.question)}</td>
         <td><span class="badge badge-${c.decision}"><span class="status-dot dot-${c.decision === "eligible" ? "eligible" : c.decision === "ineligible" ? "ineligible" : "insufficient"}"></span>${c.decision.toUpperCase()}</span></td>
-        <td class="mono">${c.evidence.map((e) => `<span>${escapeHtml(e)}</span>`).join(", ")}</td>
-        <td class="mono">${c.doc_count}</td>
+        <td class="mono">${(c.evidence || []).map((e) => `<span class="ev-chip">${escapeHtml(e)}</span>`).join(" ") || "—"}</td>
+        <td class="mono">${c.doc_count ?? "—"}</td>
+        <td class="mono text-muted-cell" title="${escapeHtml(c.created_at || "")}">${escapeHtml(formatCaseTimestamp(c.created_at))}</td>
         <td><button class="btn btn-ghost btn-inspect" onclick="loadSavedCase(${c.id})">Inspect</button></td>
       </tr>`
       )
@@ -1600,6 +1683,14 @@ window.triggerReplay = async function (requestId) {
   }
 };
 
+function fmtPct(value) {
+  return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "n/a";
+}
+
+function fmtNum(value, digits = 3) {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "n/a";
+}
+
 async function loadBenchmarkReport() {
   const box = document.getElementById("benchmark-report-box");
   if (!box) return;
@@ -1614,33 +1705,157 @@ async function loadBenchmarkReport() {
     const data = await res.json();
     const splits = data.splits || {};
     const adv = data.adversarial || {};
-    const rows = ["development", "validation", "held_out"]
-      .filter((k) => splits[k])
+    const rep = data.repeatability || null;
+    const splitKeys = ["development", "validation", "held_out"].filter((k) => splits[k]);
+    const splitLabels = {
+      development: "Development",
+      validation: "Validation",
+      held_out: "Held-out",
+    };
+
+    // Headline metrics taken from held_out if available, otherwise first available split
+    const primaryKey = splits.held_out ? "held_out" : splitKeys[0];
+    const primary = primaryKey ? splits[primaryKey] : {};
+    const primaryLabel = primaryKey ? splitLabels[primaryKey] || primaryKey : "Split";
+
+    const kpiHtml = `
+      <div class="bm-kpi-grid">
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Accuracy (${escapeHtml(primaryLabel)})</span>
+          <strong class="bm-kpi-val mono text-emerald">${fmtPct(primary.overall_accuracy)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Macro F1</span>
+          <strong class="bm-kpi-val mono">${fmtNum(primary.macro_f1, 3)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Proof Validity</span>
+          <strong class="bm-kpi-val mono text-emerald">${fmtPct(primary.proof_validity_rate)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Proof Optimality</span>
+          <strong class="bm-kpi-val mono text-gold">${fmtPct(primary.proof_optimality_rate)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Adversarial Defense</span>
+          <strong class="bm-kpi-val mono">${adv.defended_count ?? 0}/${adv.total_attacks ?? 0}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">P95 Latency</span>
+          <strong class="bm-kpi-val mono">${typeof primary.p95_latency_ms === "number" ? `${primary.p95_latency_ms.toFixed(2)} ms` : "n/a"}</strong>
+        </div>
+      </div>`;
+
+    const barsHtml = splitKeys.length
+      ? `<div class="bm-section">
+          <div class="bm-section-title">Dataset Split Comparison</div>
+          <div class="bm-bars-list">
+            ${splitKeys
+              .map((k) => {
+                const s = splits[k];
+                const acc = typeof s.overall_accuracy === "number" ? s.overall_accuracy * 100 : 0;
+                const val = typeof s.proof_validity_rate === "number" ? s.proof_validity_rate * 100 : 0;
+                const opt = typeof s.proof_optimality_rate === "number" ? s.proof_optimality_rate * 100 : 0;
+                const tip = `${splitLabels[k]} • ${s.total_cases ?? 0} cases • Accuracy ${acc.toFixed(1)}% • Macro F1 ${fmtNum(s.macro_f1, 3)} • False Eligible ${s.false_eligible_count ?? 0} • False Ineligible ${s.false_ineligible_count ?? 0} • P95 ${s.p95_latency_ms ?? "n/a"} ms`;
+                return `<div class="bm-bar-row" title="${escapeHtml(tip)}">
+                  <div class="bm-bar-meta">
+                    <span class="bm-bar-name">${escapeHtml(splitLabels[k] || k)} <span class="mono bm-bar-count">(${s.total_cases ?? 0} cases)</span></span>
+                    <span class="bm-bar-nums mono">Acc ${fmtPct(s.overall_accuracy)} &bull; Valid ${fmtPct(s.proof_validity_rate)} &bull; Opt ${fmtPct(s.proof_optimality_rate)}</span>
+                  </div>
+                  <div class="bm-bar-track-group">
+                    <div class="bm-bar-track"><div class="bm-bar-fill bm-fill-emerald" style="width:${Math.max(0, Math.min(100, acc))}%"></div></div>
+                    <div class="bm-bar-track"><div class="bm-bar-fill bm-fill-gold" style="width:${Math.max(0, Math.min(100, opt))}%"></div></div>
+                  </div>
+                </div>`;
+              })
+              .join("")}
+          </div>
+          <div class="bm-bar-legend">
+            <span><i class="bm-swatch bm-fill-emerald"></i>Accuracy</span>
+            <span><i class="bm-swatch bm-fill-gold"></i>Proof Optimality</span>
+          </div>
+        </div>`
+      : "";
+
+    const rows = splitKeys
       .map((k) => {
         const s = splits[k];
         return `<tr>
-          <td class="mono">${escapeHtml(k)}</td>
-          <td class="mono">${s.total_cases}</td>
-          <td class="mono">${(s.overall_accuracy * 100).toFixed(1)}%</td>
-          <td class="mono">${Number(s.macro_f1).toFixed(3)}</td>
-          <td class="mono">${s.false_eligible_count}</td>
-          <td class="mono">${(s.proof_validity_rate * 100).toFixed(1)}%</td>
-          <td class="mono">${(s.proof_optimality_rate * 100).toFixed(1)}%</td>
+          <td><strong>${escapeHtml(splitLabels[k] || k)}</strong></td>
+          <td class="mono">${s.total_cases ?? "n/a"}</td>
+          <td class="mono">${fmtPct(s.overall_accuracy)}</td>
+          <td class="mono">${fmtNum(s.macro_f1, 3)}</td>
+          <td class="mono">${s.false_eligible_count ?? "n/a"}</td>
+          <td class="mono">${fmtPct(s.proof_validity_rate)}</td>
+          <td class="mono">${fmtPct(s.proof_optimality_rate)}</td>
+          <td class="mono">${typeof s.mean_latency_ms === "number" ? `${s.mean_latency_ms.toFixed(2)} ms` : "n/a"}</td>
         </tr>`;
       })
       .join("");
+
+    const calloutHtml = `
+      <div class="bm-callout">
+        <div class="bm-callout-item">
+          <strong>Proof Validity</strong>
+          <p>Confirms cited document IDs are distinct, exist in the case packet, stay within the 1–5 limit, and satisfy validation checks. <em>A valid proof structure does not by itself guarantee the underlying verdict is correct.</em></p>
+        </div>
+        <div class="bm-callout-item">
+          <strong>Proof Optimality</strong>
+          <p>Measures whether the selected proof matches the minimal sufficient document set without redundant records.</p>
+        </div>
+      </div>`;
+
+    const advResults = Array.isArray(adv.results) ? adv.results : [];
+    const advHtml = adv.total_attacks
+      ? `<div class="bm-section">
+          <div class="bm-section-head">
+            <span class="bm-section-title">Adversarial Testing</span>
+            <span class="status-pill ${adv.defended_count === adv.total_attacks ? "status-eligible" : "status-ineligible"}">${adv.defended_count ?? 0} / ${adv.total_attacks ?? 0} Defended</span>
+          </div>
+          ${advResults.length ? `<div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Case</th><th>Attack Category</th><th>Expected &rarr; Actual</th><th>Proof</th><th>Status</th></tr></thead>
+            <tbody>${advResults.map((r) => `<tr>
+              <td class="mono"><strong>${escapeHtml(r.case_id || "")}</strong></td>
+              <td class="mono">${escapeHtml(r.attack_category || r.scenario_type || "")}</td>
+              <td class="mono">${escapeHtml(r.expected_decision || "")} &rarr; ${escapeHtml(r.actual_decision || "")}</td>
+              <td class="mono">${Array.isArray(r.actual_proof) ? escapeHtml(r.actual_proof.join(", ")) : "—"}</td>
+              <td><span class="badge ${r.verdict_correct && r.proof_valid ? "badge-eligible" : "badge-ineligible"}">${r.verdict_correct && r.proof_valid ? "PASS" : "FAIL"}</span></td>
+            </tr>`).join("")}</tbody>
+          </table></div>` : ""}
+        </div>`
+      : "";
+
+    const repHtml = rep
+      ? `<div class="bm-section">
+          <div class="bm-section-title">Repeatability &amp; Determinism</div>
+          <div class="bm-rep-grid">
+            <div class="bm-rep-item"><span>Sampled Runs</span><strong class="mono">${rep.cases_sampled ?? "n/a"} &times; ${rep.repeats_per_case ?? "n/a"}</strong></div>
+            <div class="bm-rep-item"><span>Verdict Consistency</span><strong class="mono">${fmtPct(rep.verdict_consistency_rate)}</strong></div>
+            <div class="bm-rep-item"><span>Proof Consistency</span><strong class="mono">${fmtPct(rep.proof_consistency_rate)}</strong></div>
+            <div class="bm-rep-item"><span>Median / P95</span><strong class="mono">${rep.median_latency_ms ?? "n/a"} / ${rep.p95_latency_ms ?? "n/a"} ms</strong></div>
+            <div class="bm-rep-item"><span>Concurrent Valid</span><strong class="mono">${rep.concurrent_valid_proofs ?? "n/a"} / ${rep.concurrent_total ?? "n/a"}</strong></div>
+          </div>
+        </div>`
+      : "";
+
     box.innerHTML = `
-      <div class="help-text" style="margin-bottom:8px;">
-        Dataset v<span class="mono">${escapeHtml(data.dataset_version || "n/a")}</span> &bull;
-        Hash <code class="mono">${escapeHtml(String(data.dataset_hash || "").slice(0, 16))}…</code> &bull;
-        Adversarial Defended: <strong class="mono">${adv.defended_count ?? 0}/${adv.total_attacks ?? 0}</strong>
+      <div class="bm-meta-bar help-text">
+        <span>Dataset <strong class="mono">v${escapeHtml(data.dataset_version || "n/a")}</strong></span>
+        <span>Hash <code class="mono" title="${escapeHtml(String(data.dataset_hash || ""))}">${escapeHtml(String(data.dataset_hash || "").slice(0, 16))}…</code></span>
+        <span>Total Cases <strong class="mono">${data.total_cases ?? "n/a"}</strong></span>
+        ${data.generated_at ? `<span>Generated <span class="mono">${escapeHtml(formatCaseTimestamp(data.generated_at))}</span></span>` : ""}
       </div>
+      ${kpiHtml}
+      ${barsHtml}
       <div class="table-wrap">
         <table class="data-table">
-          <thead><tr><th>Split</th><th>Cases</th><th>Accuracy</th><th>Macro F1</th><th>False Elig</th><th>Proof Valid</th><th>Optimal</th></tr></thead>
-          <tbody>${rows || `<tr><td colspan="7" class="empty-cell">No split data present.</td></tr>`}</tbody>
+          <thead><tr><th>Split</th><th>Cases</th><th>Accuracy</th><th>Macro F1</th><th>False Elig</th><th>Proof Valid</th><th>Optimal</th><th>Mean Latency</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="8" class="empty-cell">No split data present.</td></tr>`}</tbody>
         </table>
-      </div>`;
+      </div>
+      ${calloutHtml}
+      ${advHtml}
+      ${repHtml}`;
   } catch {
     box.innerHTML = `<span class="validation-msg">Network error loading benchmark report.</span>`;
   }
@@ -1651,13 +1866,37 @@ async function loadObservabilityMetrics() {
   if (!box) return;
   try {
     const res = await fetch("/api/observability/metrics");
+    if (!res.ok) {
+      box.textContent = "Failed to load telemetry metrics.";
+      return;
+    }
     const m = await res.json();
+    const layers = m.layer_avg_ms || {};
+    const layerEntries = [
+      ["Extraction", Number(layers.extraction || 0)],
+      ["Resolution", Number(layers.resolution || 0)],
+      ["Evaluation", Number(layers.evaluation || 0)],
+      ["Optimization", Number(layers.optimization || 0)],
+    ];
+    const maxLayer = Math.max(...layerEntries.map((x) => x[1]), 0.01);
+
     box.innerHTML = `
       <div class="stats-grid" style="margin-top:8px;">
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Total Analyses</span></div><strong class="stat-value mono">${m.total_analyses}</strong></div>
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Success / Fail</span></div><strong class="stat-value mono">${m.successful_analyses} / ${m.failed_analyses}</strong></div>
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Avg Total (ms)</span></div><strong class="stat-value mono">${m.avg_processing_ms}</strong></div>
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Layers (E/R/V/O ms)</span></div><strong class="stat-value mono" style="font-size:15px;">${m.layer_avg_ms.extraction} / ${m.layer_avg_ms.resolution} / ${m.layer_avg_ms.evaluation} / ${m.layer_avg_ms.optimization}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Total Analyses</span></div><strong class="stat-value mono">${m.total_analyses ?? 0}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Success / Fail</span></div><strong class="stat-value mono">${m.successful_analyses ?? 0} / ${m.failed_analyses ?? 0}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Avg Total (ms)</span></div><strong class="stat-value mono">${m.avg_processing_ms ?? 0}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Layer Sum (ms)</span></div><strong class="stat-value mono">${layerEntries.reduce((a, b) => a + b[1], 0).toFixed(2)}</strong></div>
+      </div>
+      <div class="obs-layer-bars">
+        ${layerEntries
+          .map(
+            ([label, val]) => `<div class="obs-layer-row">
+              <span class="obs-layer-name">${label}</span>
+              <div class="bm-bar-track"><div class="bm-bar-fill bm-fill-gold" style="width:${Math.max(val > 0 ? 4 : 0, Math.min(100, (val / maxLayer) * 100)).toFixed(1)}%"></div></div>
+              <span class="obs-layer-val mono">${val.toFixed(2)} ms</span>
+            </div>`
+          )
+          .join("")}
       </div>`;
   } catch {
     box.textContent = "Failed to load telemetry metrics.";

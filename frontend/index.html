@@ -344,44 +344,68 @@
         </div>
 
         <!-- 4-Column Horizontal Telemetry Strip -->
-        <div class="stats-grid">
-          <div class="stat-card noon-card">
+        <div class="stats-grid kpi-strip">
+          <div class="stat-card noon-card kpi-card kpi-total">
             <div class="stat-top">
-              <span class="stat-label">Total Cases</span>
+              <span class="stat-label-wrap">
+                <svg class="kpi-icon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+                <span class="stat-label">Total Cases</span>
+              </span>
               <span class="status-pill status-neutral"><span class="status-dot dot-live"></span>Live</span>
             </div>
-            <strong id="stat-total" class="stat-value">0</strong>
+            <div class="kpi-bottom">
+              <strong id="stat-total" class="stat-value">0</strong>
+              <span id="stat-total-sub" class="kpi-sub mono">Database count</span>
+            </div>
           </div>
-          <div class="stat-card noon-card">
+          <div class="stat-card noon-card kpi-card kpi-eligible">
             <div class="stat-top">
-              <span class="stat-label">Eligible</span>
+              <span class="stat-label-wrap">
+                <svg class="kpi-icon kpi-icon-emerald" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><polyline points="9 12 11 14 15 10"/></svg>
+                <span class="stat-label">Eligible</span>
+              </span>
               <span class="status-pill status-eligible"><span class="status-dot dot-eligible"></span>Proven</span>
             </div>
-            <strong id="stat-eligible" class="stat-value">0</strong>
+            <div class="kpi-bottom">
+              <strong id="stat-eligible" class="stat-value">0</strong>
+              <span id="stat-eligible-pct" class="kpi-sub mono">&mdash;</span>
+            </div>
           </div>
-          <div class="stat-card noon-card">
+          <div class="stat-card noon-card kpi-card kpi-ineligible">
             <div class="stat-top">
-              <span class="stat-label">Ineligible</span>
+              <span class="stat-label-wrap">
+                <svg class="kpi-icon kpi-icon-coral" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="15" y1="9" x2="9" y2="15"/><line x1="9" y1="9" x2="15" y2="15"/></svg>
+                <span class="stat-label">Ineligible</span>
+              </span>
               <span class="status-pill status-ineligible"><span class="status-dot dot-ineligible"></span>Failed</span>
             </div>
-            <strong id="stat-ineligible" class="stat-value">0</strong>
+            <div class="kpi-bottom">
+              <strong id="stat-ineligible" class="stat-value">0</strong>
+              <span id="stat-ineligible-pct" class="kpi-sub mono">&mdash;</span>
+            </div>
           </div>
-          <div class="stat-card noon-card">
+          <div class="stat-card noon-card kpi-card kpi-insufficient">
             <div class="stat-top">
-              <span class="stat-label">Insufficient Info</span>
+              <span class="stat-label-wrap">
+                <svg class="kpi-icon kpi-icon-amber" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+                <span class="stat-label">Insufficient Info</span>
+              </span>
               <span class="status-pill status-insufficient"><span class="status-dot dot-insufficient"></span>Gaps</span>
             </div>
-            <strong id="stat-insufficient" class="stat-value">0</strong>
+            <div class="kpi-bottom">
+              <strong id="stat-insufficient" class="stat-value">0</strong>
+              <span id="stat-insufficient-pct" class="kpi-sub mono">&mdash;</span>
+            </div>
           </div>
         </div>
 
-        <!-- Noon-Style Orbital Radar + Capabilities Section -->
+        <!-- Executive Bento: Interactive Proof Radar + Decision Distribution -->
         <div class="noon-feature-section">
           <div class="noon-section-head">
             <h2>Meet Context War, the <span class="gold-text">evidence-first</span> decision engine</h2>
             <p>Deterministic authority resolution that isolates the smallest valid proof for every placement decision.</p>
           </div>
-          <div class="noon-two-col">
+          <div class="bento-overview-grid">
             <div class="noon-radar-card noon-card" id="orbital-radar-card">
               <div class="radar-toolbar">
                 <span id="radar-case-label" class="help-text mono">Loading active case...</span>
@@ -390,34 +414,59 @@
               <svg id="orbital-radar-svg" viewBox="0 0 360 220" width="100%" height="220" role="img" aria-label="Interactive Evidence and Proof Visualization"></svg>
               <div id="radar-relation-bar" class="radar-relation-bar">Click any document node or <strong>PROOF</strong> to inspect evidence.</div>
             </div>
-            <div class="noon-capabilities">
-              <div class="cap-item">
-                <span class="cap-arrow">&rsaquo;</span>
+
+            <div class="card noon-card dist-card">
+              <div class="card-header">
                 <div>
-                  <strong>Authority Classification</strong>
-                  <p>Distinguishes final policies, addenda, official corrections, drafts, and unofficial noise.</p>
+                  <h3>Decision Distribution</h3>
+                  <span class="help-text">Live breakdown from analyzed cases</span>
                 </div>
               </div>
-              <div class="cap-item">
-                <span class="cap-arrow">&rsaquo;</span>
-                <div>
-                  <strong>Supersession &amp; Conflict Resolution</strong>
-                  <p>Final policies override drafts; unresolved equal-authority contradictions trigger conflict handling.</p>
+              <div id="decision-dist-container" class="dist-container">
+                <div class="dist-chart-wrap">
+                  <svg id="decision-dist-svg" class="dist-svg" viewBox="0 0 180 180" role="img" aria-label="Decision distribution ring chart">
+                    <circle cx="90" cy="90" r="64" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="18"></circle>
+                  </svg>
+                  <div class="dist-center">
+                    <strong id="decision-dist-total" class="mono">0</strong>
+                    <span>Total Cases</span>
+                  </div>
+                </div>
+                <div id="decision-dist-legend" class="dist-legend">
+                  <p class="help-text">No cases analyzed yet.</p>
                 </div>
               </div>
-              <div class="cap-item">
-                <span class="cap-arrow">&rsaquo;</span>
-                <div>
-                  <strong>Three-Valued Kleene Logic</strong>
-                  <p>Evaluates every rule as TRUE, FALSE, or UNKNOWN without assuming missing facts pass.</p>
-                </div>
+            </div>
+          </div>
+
+          <!-- Compact 4-Column Engine Capabilities Strip -->
+          <div class="capabilities-strip">
+            <div class="cap-tile">
+              <span class="cap-arrow">&rsaquo;</span>
+              <div>
+                <strong>Authority Classification</strong>
+                <p>Separates final policies, addenda, corrections, drafts, and noise.</p>
               </div>
-              <div class="cap-item">
-                <span class="cap-arrow">&rsaquo;</span>
-                <div>
-                  <strong>Minimum Proof &amp; Decision DNA</strong>
-                  <p>Selects 1–5 minimal proof IDs and exposes Sensitivity What-If simulations.</p>
-                </div>
+            </div>
+            <div class="cap-tile">
+              <span class="cap-arrow">&rsaquo;</span>
+              <div>
+                <strong>Supersession &amp; Conflicts</strong>
+                <p>Final policies override drafts; contradictions stay flagged.</p>
+              </div>
+            </div>
+            <div class="cap-tile">
+              <span class="cap-arrow">&rsaquo;</span>
+              <div>
+                <strong>Three-Valued Kleene Logic</strong>
+                <p>Evaluates rules as TRUE, FALSE, or UNKNOWN without assumptions.</p>
+              </div>
+            </div>
+            <div class="cap-tile">
+              <span class="cap-arrow">&rsaquo;</span>
+              <div>
+                <strong>Minimum Proof &amp; DNA</strong>
+                <p>Selects 1–5 minimal proof IDs with What-If sensitivity checks.</p>
               </div>
             </div>
           </div>
@@ -429,7 +478,7 @@
             <div class="card-header">
               <div>
                 <h3>Recent Case Activity</h3>
-                <span class="help-text">Review how documents affect the final decision.</span>
+                <span class="help-text">Latest persisted evaluations and minimum proof citations.</span>
               </div>
               <button id="btn-refresh-cases" class="btn btn-sm btn-ghost">Refresh</button>
             </div>
@@ -440,13 +489,14 @@
                     <th style="width:105px">Case ID</th>
                     <th>Question</th>
                     <th style="width:142px">Decision</th>
-                    <th style="width:108px">Evidence</th>
+                    <th style="width:116px">Evidence</th>
                     <th style="width:52px">Docs</th>
-                    <th style="width:100px">Action</th>
+                    <th style="width:118px">Recorded</th>
+                    <th style="width:90px">Action</th>
                   </tr>
                 </thead>
                 <tbody id="recent-cases-body">
-                  <tr><td colspan="6" class="empty-cell">No cases analyzed yet. Click "Analyze New Case" or load a sample scenario.</td></tr>
+                  <tr><td colspan="7" class="empty-cell">No cases analyzed yet. Click "Analyze New Case" or load a sample scenario.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -795,32 +845,35 @@
           <div id="score-result-box" class="score-result-box hidden"></div>
         </div>
 
+        <!-- Read-Only Measured Benchmark Report -->
+        <div class="card noon-card">
+          <div class="card-header">
+            <div>
+              <div class="scorer-head-row">
+                <h3>Synthetic Benchmark Report</h3>
+                <span class="status-pill status-insufficient">Synthetic Corpus &bull; Not Real-World Accuracy</span>
+              </div>
+              <span class="help-text">Read-only measured results loaded directly from <code>GET /api/benchmark/report</code> (<code>docs/benchmark_report.json</code>)</span>
+            </div>
+            <button id="btn-refresh-benchmark" type="button" class="btn btn-sm btn-ghost">Refresh Report</button>
+          </div>
+          <div id="benchmark-report-box" class="help-text">Loading benchmark report...</div>
+        </div>
+
         <!-- System Observability & Automated Mutation Testing -->
-        <div class="card">
+        <div class="card noon-card">
           <div class="card-header">
             <div>
               <h3>System Observability &amp; Mutation Testing</h3>
-              <span class="help-text">Live per-layer telemetry and isolated adversarial mutant regression suite</span>
+              <span class="help-text">Live per-layer telemetry from <code>GET /api/observability/metrics</code> and isolated adversarial mutant suite</span>
             </div>
-            <div style="display:flex;gap:8px;">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
               <button id="btn-refresh-obs" class="btn btn-sm btn-ghost">Refresh Metrics</button>
               <button id="btn-run-mutations" class="btn btn-sm btn-primary">Run Mutation Suite</button>
             </div>
           </div>
           <div id="obs-metrics-box" class="help-text">Loading real telemetry metrics...</div>
           <div id="mutation-results-box" class="score-result-box hidden"></div>
-        </div>
-
-        <!-- Read-Only Measured Benchmark Report -->
-        <div class="card">
-          <div class="card-header">
-            <div>
-              <h3>Synthetic Benchmark Report</h3>
-              <span class="help-text">Actual measured results from <code>docs/benchmark_report.json</code> (synthetic cases, not real-world accuracy)</span>
-            </div>
-            <button id="btn-refresh-benchmark" type="button" class="btn btn-sm btn-ghost">Refresh Report</button>
-          </div>
-          <div id="benchmark-report-box" class="help-text">Loading benchmark report...</div>
         </div>
       </section>
       </main>
