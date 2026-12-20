@@ -782,7 +782,12 @@
         <div id="analysis-content" class="hidden">
           <div id="result-banner" class="result-banner">
             <div class="result-main">
-              <span id="result-badge" class="decision-pill">ELIGIBLE</span>
+              <div class="verdict-meta-row">
+                <span id="result-badge" class="decision-pill">ELIGIBLE</span>
+                <span id="result-case-chip" class="status-pill status-neutral mono">CASE-001</span>
+                <span id="result-verify-chip" class="status-pill status-eligible">VERIFIED</span>
+                <span id="result-ev-count-chip" class="status-pill status-neutral mono">0 Evidence</span>
+              </div>
               <h2 id="result-headline">Eligible — All Criteria Proven</h2>
               <p id="result-summary"></p>
             </div>
@@ -790,6 +795,29 @@
               <div class="ev-box-label">Minimum Proof Set (Click to Inspect)</div>
               <div id="result-evidence-pills" class="evidence-pills"></div>
               <div id="result-opt-note" class="opt-note"></div>
+            </div>
+          </div>
+
+          <div id="verdict-breakdown-strip" class="verdict-breakdown-strip">
+            <div class="vb-cell">
+              <span>Rules Evaluated</span>
+              <strong id="vb-rules" class="mono">0</strong>
+              <small id="vb-rules-sub" class="help-text">&mdash;</small>
+            </div>
+            <div class="vb-cell">
+              <span>Proof Coverage</span>
+              <strong id="vb-proof" class="mono">0 / 0</strong>
+              <small class="help-text">Selected vs packet records</small>
+            </div>
+            <div class="vb-cell">
+              <span>Missing Attributes</span>
+              <strong id="vb-missing" class="mono">0</strong>
+              <small id="vb-missing-sub" class="help-text">None flagged</small>
+            </div>
+            <div class="vb-cell">
+              <span>Conflicts Detected</span>
+              <strong id="vb-conflicts" class="mono">0</strong>
+              <small id="vb-conflicts-sub" class="help-text">No unresolved conflicts</small>
             </div>
           </div>
 

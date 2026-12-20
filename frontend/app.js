@@ -585,6 +585,39 @@ function renderAnalysis() {
   const pvStatus = a.proof_validation && a.proof_validation.status ? `Proof validation: ${a.proof_validation.status}. ` : "";
   document.getElementById("result-opt-note").textContent = pvStatus + a.optimization_note;
 
+  // Populate verdict metadata chips
+  const caseChip = document.getElementById("result-case-chip");
+  if (caseChip) caseChip.textContent = a.case_id || document.getElementById("input-case-id")?.value || "CASE";
+  const verifyChip = document.getElementById("result-verify-chip");
+  if (verifyChip) {
+    const vStatus = a.verification_status || (isValidationFailed ? "failed" : "verified");
+    verifyChip.className = `status-pill ${vStatus === "failed" ? "status-ineligible" : "status-eligible"}`;
+    verifyChip.textContent = vStatus === "failed" ? "UNVERIFIED" : "VERIFIED PROOF";
+  }
+  const evCountChip = document.getElementById("result-ev-count-chip");
+  if (evCountChip) evCountChip.textContent = `${a.evidence.length} / 5 Evidence`;
+
+  // Populate Verdict Breakdown Strip from real backend fields
+  const clauses = a.evaluation.clause_evaluations || [];
+  const tCount = clauses.filter((c) => c.result === "TRUE").length;
+  const fCount = clauses.filter((c) => c.result === "FALSE").length;
+  const uCount = clauses.filter((c) => c.result === "UNKNOWN").length;
+  const docStatuses = a.resolution.document_statuses || [];
+  const missingList = (a.evaluation.missing_attributes || []).filter((m) => !a.resolution.resolved_facts[m]);
+  const conflictsList = a.resolution.conflicts || [];
+
+  const setVb = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setVb("vb-rules", clauses.length);
+  setVb("vb-rules-sub", clauses.length ? `${tCount} TRUE · ${fCount} FALSE · ${uCount} UNKNOWN` : "No binding rules active");
+  setVb("vb-proof", `${a.evidence.length} / ${docStatuses.length}`);
+  setVb("vb-missing", missingList.length);
+  setVb("vb-missing-sub", missingList.length ? missingList.join(", ") : "None flagged");
+  setVb("vb-conflicts", conflictsList.length);
+  setVb("vb-conflicts-sub", conflictsList.length ? "Equal-authority contradiction(s)" : "No unresolved conflicts");
+
   document.getElementById("result-evidence-pills").innerHTML = a.evidence
     .map((id, idx) => `<button class="ev-pill" style="animation-delay:${idx * 50}ms" onclick="inspectEvidence('${escapeHtml(id)}')">${escapeHtml(id)}</button>`)
     .join("");
@@ -601,14 +634,14 @@ function renderAnalysis() {
         .map((c) => `<div class="help-text"><strong>Correction:</strong> ${escapeHtml(String(c.previous_value ?? "N/A"))} &rarr; ${escapeHtml(String(c.corrected_value))}</div>`)
         .join("");
       return `
-      <div class="timeline-card status-${ds.status}" style="animation-delay:${idx * 35}ms" onclick="inspectEvidence('${escapeHtml(ds.doc_id)}')">
+      <div class="timeline-card status-${ds.status}${isEv ? " is-minimal-proof" : ""}" style="animation-delay:${idx * 35}ms" onclick="inspectEvidence('${escapeHtml(ds.doc_id)}')">
         <div class="doc-item-head">
           <span class="doc-id-tag">${escapeHtml(ds.doc_id)}</span>
           <span class="auth-badge auth-${ds.authority}">${ds.authority.replace("_", " ")}</span>
         </div>
         <div style="margin:6px 0;font-size:12px;">
           <strong>Status:</strong> ${ds.status}${ds.superseded_by ? ` (Superseded by ${escapeHtml(ds.superseded_by)})` : ""}
-          ${isEv ? ' <span class="badge badge-indigo">MINIMAL PROOF</span>' : ""}
+          ${isEv ? ' <span class="badge badge-indigo">MINIMAL PROOF</span>' : ' <span class="badge badge-neutral">NOT SELECTED</span>'}
         </div>
         <div class="help-text">${escapeHtml(ds.reason)}</div>
         ${corrText}
@@ -2741,7 +2774,107 @@ window.selectKnowledgeGraphNode = function (nodeId) {
   }
 };
 
+function ensureKgViewState() {
+  if (!state.kgView) {
+    state.kgView = {
+      zoom: 1,
+      showEdges: true,
+      showLabels: true,
+      legendOpen: true,
+      hiddenGroups: new Set(),
+    };
+  }
+  return state.kgView;
+}
+
+function getKgSemanticGroup(nodeType) {
+  if (nodeType === "Policy" || nodeType === "PolicyClause") return "Policy";
+  if (nodeType === "OfficialCorrection") return "Correction";
+  if (nodeType === "StudentAttribute" || nodeType === "Student" || nodeType === "Company" || nodeType === "PlacementDrive") return "Fact";
+  if (nodeType === "EvidenceSet" || nodeType === "Decision") return "Proof";
+  return "Document";
+}
+
+function rerenderCurrentKg() {
+  const dnaContent = document.getElementById("dna-content");
+  if (dnaContent && state._lastKg) {
+    renderKnowledgeGraphContent(dnaContent, state._lastKg);
+  }
+}
+
+window.kgZoom = function (delta) {
+  const v = ensureKgViewState();
+  v.zoom = Math.max(0.6, Math.min(2.0, Number((v.zoom + delta).toFixed(2))));
+  rerenderCurrentKg();
+};
+
+window.kgResetView = function () {
+  const v = ensureKgViewState();
+  v.zoom = 1;
+  v.showEdges = true;
+  v.showLabels = true;
+  v.hiddenGroups.clear();
+  state.kgSelectedNode = null;
+  rerenderCurrentKg();
+};
+
+window.kgToggleEdges = function () {
+  const v = ensureKgViewState();
+  v.showEdges = !v.showEdges;
+  rerenderCurrentKg();
+};
+
+window.kgToggleLabels = function () {
+  const v = ensureKgViewState();
+  v.showLabels = !v.showLabels;
+  rerenderCurrentKg();
+};
+
+window.kgToggleLegend = function () {
+  const v = ensureKgViewState();
+  v.legendOpen = !v.legendOpen;
+  rerenderCurrentKg();
+};
+
+window.kgToggleGroup = function (group) {
+  const v = ensureKgViewState();
+  if (v.hiddenGroups.has(group)) v.hiddenGroups.delete(group);
+  else v.hiddenGroups.add(group);
+  rerenderCurrentKg();
+};
+
+window.kgSetAllGroups = function (showAll) {
+  const v = ensureKgViewState();
+  if (showAll) v.hiddenGroups.clear();
+  else ["Document", "Policy", "Fact", "Correction", "Proof"].forEach((g) => v.hiddenGroups.add(g));
+  rerenderCurrentKg();
+};
+
+function renderNodeGlyph(group, stroke, fill) {
+  if (group === "Policy") {
+    return `<polygon points="16,8 23,15 16,22 9,15" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  if (group === "Correction") {
+    return `<polygon points="16,8 22.5,11.7 22.5,18.3 16,22 9.5,18.3 9.5,11.7" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  if (group === "Fact") {
+    return `<circle cx="16" cy="15" r="6.5" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  if (group === "Proof") {
+    return `<path d="M16 8 L22 10.5 V15.5 C22 19 19.3 21.6 16 22.5 C12.7 21.6 10 19 10 15.5 V10.5 Z" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  return `<rect x="10" y="9" width="12" height="12" rx="2" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+}
+
 function renderKnowledgeGraphContent(container, kg) {
+  state._lastKg = kg;
+  const view = ensureKgViewState();
+
+  if (!kg || !Array.isArray(kg.nodes) || kg.nodes.length === 0) {
+    container.innerHTML = `<div class="empty-state" style="padding:28px;"><h4>No Graph Data Available</h4><p class="help-text">Run an analysis with documents to populate the Evidence Knowledge Graph.</p></div>`;
+    return;
+  }
+
   const colOrder = {
     Student: 0,
     Company: 0,
@@ -2755,66 +2888,75 @@ function renderKnowledgeGraphContent(container, kg) {
     Decision: 3,
   };
   const typeColors = {
-    Policy: { stroke: "#f59e0b", fill: "#16120b" },
-    OfficialCorrection: { stroke: "#f97316", fill: "#1b120c" },
-    Document: { stroke: "#3b82f6", fill: "#0d1522" },
-    Student: { stroke: "#06b6d4", fill: "#0b191e" },
-    Company: { stroke: "#06b6d4", fill: "#0b191e" },
-    PlacementDrive: { stroke: "#06b6d4", fill: "#0b191e" },
-    PolicyClause: { stroke: "#a855f7", fill: "#150f22" },
-    StudentAttribute: { stroke: "#6366f1", fill: "#111326" },
-    EvidenceSet: { stroke: "#10b981", fill: "#0a1c16" },
-    Decision: { stroke: "#22c55e", fill: "#0b2216" },
+    Policy: { stroke: "#E8A849", fill: "#18140C" },
+    OfficialCorrection: { stroke: "#F59E0B", fill: "#19130A" },
+    Document: { stroke: "#94A3B8", fill: "#111622" },
+    Student: { stroke: "#38BDF8", fill: "#0D1822" },
+    Company: { stroke: "#38BDF8", fill: "#0D1822" },
+    PlacementDrive: { stroke: "#38BDF8", fill: "#0D1822" },
+    PolicyClause: { stroke: "#F5B942", fill: "#17140E" },
+    StudentAttribute: { stroke: "#A1A1AA", fill: "#131826" },
+    EvidenceSet: { stroke: "#10B981", fill: "#0C1915" },
+    Decision: { stroke: "#10B981", fill: "#0B1D17" },
   };
   const edgeColors = {
-    DOCUMENT_SUPERSEDES: "#6b7280",
-    DOCUMENT_CORRECTS: "#f97316",
-    DOCUMENT_CONTRADICTS: "#ef4444",
-    EVIDENCE_USED_IN: "#10b981",
-    DECISION_DERIVED_FROM: "#22c55e",
-    DOCUMENT_SUPPORTS: "#3b82f6",
-    FACT_ESTABLISHED_BY: "#6366f1",
-    POLICY_CONTAINS: "#a855f7",
-    POLICY_APPLIES_TO: "#f59e0b",
+    DOCUMENT_SUPERSEDES: "#71717A",
+    DOCUMENT_CORRECTS: "#F59E0B",
+    DOCUMENT_CONTRADICTS: "#EF4444",
+    EVIDENCE_USED_IN: "#10B981",
+    DECISION_DERIVED_FROM: "#10B981",
+    DOCUMENT_SUPPORTS: "#94A3B8",
+    FACT_ESTABLISHED_BY: "#A1A1AA",
+    POLICY_CONTAINS: "#E8A849",
+    POLICY_APPLIES_TO: "#E8A849",
   };
 
-  const cols = [[], [], [], []];
+  // Count semantic groups across full real graph
+  const groupCounts = { Document: 0, Policy: 0, Fact: 0, Correction: 0, Proof: 0 };
   kg.nodes.forEach((n) => {
+    const g = getKgSemanticGroup(n.type);
+    groupCounts[g] = (groupCounts[g] || 0) + 1;
+  });
+
+  const visibleNodes = kg.nodes.filter((n) => !view.hiddenGroups.has(getKgSemanticGroup(n.type)));
+  const visibleIds = new Set(visibleNodes.map((n) => n.id));
+  const visibleEdges = kg.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target));
+
+  const cols = [[], [], [], []];
+  visibleNodes.forEach((n) => {
     cols[colOrder[n.type] ?? 0].push(n);
   });
 
-  const nodeW = 168;
-  const nodeH = 44;
+  const nodeW = 178;
+  const nodeH = 48;
   const gapY = 12;
-  const colX = [20, 245, 470, 695];
+  const colX = [20, 248, 476, 704];
   const maxRows = Math.max(...cols.map((c) => c.length), 1);
-  const svgH = Math.max(270, maxRows * (nodeH + gapY) + 48);
-  const svgW = 885;
+  const svgH = Math.max(290, maxRows * (nodeH + gapY) + 56);
+  const svgW = 902;
 
   const pos = {};
   cols.forEach((colNodes, cIdx) => {
     const totalH = colNodes.length * nodeH + Math.max(0, colNodes.length - 1) * gapY;
-    const topY = (svgH - totalH) / 2;
+    const topY = (svgH - totalH) / 2 + 8;
     colNodes.forEach((n, rIdx) => {
       pos[n.id] = { x: colX[cIdx], y: topY + rIdx * (nodeH + gapY), node: n };
     });
   });
 
-  // Compute highlighted path (direct edges + forward reachability to EvidenceSet/Decision)
-  const sel = state.kgSelectedNode;
+  const sel = state.kgSelectedNode && visibleIds.has(state.kgSelectedNode) ? state.kgSelectedNode : null;
   const highlightedEdges = new Set();
   const highlightedNodes = new Set();
   if (sel) {
     highlightedNodes.add(sel);
-    kg.edges.forEach((e, idx) => {
+    visibleEdges.forEach((e, idx) => {
       if (e.source === sel || e.target === sel) {
         highlightedEdges.add(idx);
         highlightedNodes.add(e.source);
         highlightedNodes.add(e.target);
       }
     });
-    // Extend 1 hop to DECISION from any highlighted EvidenceSet
-    kg.edges.forEach((e, idx) => {
+    visibleEdges.forEach((e, idx) => {
       if (highlightedNodes.has(e.target) && e.relation === "DECISION_DERIVED_FROM") {
         highlightedEdges.add(idx);
         highlightedNodes.add(e.source);
@@ -2822,82 +2964,135 @@ function renderKnowledgeGraphContent(container, kg) {
     });
   }
 
-  const edgesSvg = kg.edges
-    .map((e, idx) => {
-      const s = pos[e.source];
-      const t = pos[e.target];
-      if (!s || !t) return "";
-      const sameCol = Math.abs(s.x - t.x) < 10;
-      const x1 = s.x + nodeW;
-      const y1 = s.y + nodeH / 2;
-      const x2 = sameCol ? t.x + nodeW : t.x;
-      const y2 = t.y + nodeH / 2;
-      const cx1 = sameCol ? x1 + 42 : x1 + (x2 - x1) * 0.45;
-      const cx2 = sameCol ? x2 + 42 : x2 - (x2 - x1) * 0.45;
-      const col = edgeColors[e.relation] || "#4b5563";
-      const dash = e.relation === "DOCUMENT_SUPERSEDES" ? 'stroke-dasharray="4 4"' : "";
+  const edgesSvg = view.showEdges
+    ? visibleEdges
+        .map((e, idx) => {
+          const s = pos[e.source];
+          const t = pos[e.target];
+          if (!s || !t) return "";
+          const sameCol = Math.abs(s.x - t.x) < 10;
+          const x1 = s.x + nodeW;
+          const y1 = s.y + nodeH / 2;
+          const x2 = sameCol ? t.x + nodeW : t.x;
+          const y2 = t.y + nodeH / 2;
+          const cx1 = sameCol ? x1 + 42 : x1 + (x2 - x1) * 0.45;
+          const cx2 = sameCol ? x2 + 42 : x2 - (x2 - x1) * 0.45;
+          const col = edgeColors[e.relation] || "#52525B";
+          const isDashed = e.relation === "DOCUMENT_SUPERSEDES" || e.relation === "DOCUMENT_CONTRADICTS";
+          const dash = isDashed ? 'stroke-dasharray="5 4"' : "";
 
-      const isGlow = sel && highlightedEdges.has(idx);
-      const isDim = sel && !isGlow;
-      const opacity = isGlow ? "1" : isDim ? "0.14" : "0.7";
-      const sw = isGlow ? "3.2" : "1.6";
-      const filterAttr = isGlow ? 'filter="url(#kgStringGlow)"' : "";
-      const cls = isGlow ? 'class="kg-edge-glow"' : "";
+          const isGlow = sel && highlightedEdges.has(idx);
+          const isDim = sel && !isGlow;
+          const opacity = isGlow ? "1" : isDim ? "0.14" : "0.68";
+          const sw = isGlow ? "3.0" : "1.5";
+          const filterAttr = isGlow ? 'filter="url(#kgStringGlow)"' : "";
+          const cls = isGlow ? 'class="kg-edge-glow"' : "";
 
-      return `<path ${cls} d="M ${x1},${y1} C ${cx1},${y1} ${cx2},${y2} ${x2},${y2}" fill="none" stroke="${col}" stroke-opacity="${opacity}" stroke-width="${sw}" ${dash} ${filterAttr}><title>${escapeHtml(e.source)} ${escapeHtml(e.relation)} ${escapeHtml(e.target)}</title></path>`;
-    })
-    .join("");
+          return `<path ${cls} d="M ${x1},${y1} C ${cx1},${y1} ${cx2},${y2} ${x2},${y2}" fill="none" stroke="${col}" stroke-opacity="${opacity}" stroke-width="${sw}" ${dash} ${filterAttr}><title>${escapeHtml(e.source)} ${escapeHtml(e.relation)} ${escapeHtml(e.target)}</title></path>`;
+        })
+        .join("")
+    : "";
 
   const nodesSvg = Object.values(pos)
     .map(({ x, y, node }) => {
-      const pal = typeColors[node.type] || { stroke: "#6b7280", fill: "#111827" };
+      const group = getKgSemanticGroup(node.type);
+      const pal = typeColors[node.type] || { stroke: "#94A3B8", fill: "#131826" };
       const shortLabel = node.label.length > 20 ? node.label.slice(0, 19) + "…" : node.label;
       const isSelected = sel === node.id;
       const isConnected = sel && highlightedNodes.has(node.id);
       const isDim = sel && !isConnected;
-      const opacityAttr = isDim ? 'opacity="0.25"' : 'opacity="1"';
-      const sw = isSelected ? "2.6" : isConnected ? "2.0" : "1.5";
+      const opacityAttr = isDim ? 'opacity="0.22"' : 'opacity="1"';
+      const sw = isSelected ? "2.4" : isConnected ? "1.9" : "1.3";
       const filterAttr = isSelected ? 'filter="url(#kgStringGlow)"' : "";
+      const rx = group === "Fact" ? "20" : group === "Policy" || group === "Correction" ? "4" : "8";
 
       return `
       <g transform="translate(${x}, ${y})" style="cursor:pointer" ${opacityAttr} onclick="selectKnowledgeGraphNode('${escapeHtml(node.id)}')">
-        <rect width="${nodeW}" height="${nodeH}" rx="8" fill="${pal.fill}" stroke="${pal.stroke}" stroke-width="${sw}" ${filterAttr}/>
-        <text x="10" y="17" font-size="9" font-weight="700" fill="${pal.stroke}">${escapeHtml(node.type.toUpperCase())}</text>
-        <text x="10" y="34" font-size="11.5" font-weight="600" fill="#f8fafc">${escapeHtml(shortLabel)}</text>
+        <rect width="${nodeW}" height="${nodeH}" rx="${rx}" fill="${pal.fill}" stroke="${pal.stroke}" stroke-width="${sw}" ${filterAttr}/>
+        ${renderNodeGlyph(group, pal.stroke, pal.fill)}
+        ${view.showLabels ? `<text x="30" y="18" font-size="9" font-weight="700" fill="${pal.stroke}">${escapeHtml(node.type.toUpperCase())}</text><text x="30" y="35" font-size="11" font-weight="600" fill="#F4F4F5">${escapeHtml(shortLabel)}</text>` : `<text x="30" y="28" font-size="10.5" font-weight="600" fill="${pal.stroke}">${escapeHtml(node.id)}</text>`}
         <title>${escapeHtml(node.type)}: ${escapeHtml(node.label)}</title>
       </g>`;
     })
     .join("");
 
+  const legendMeta = [
+    { group: "Document", label: "Document", shape: "Rect", color: "#94A3B8" },
+    { group: "Policy", label: "Policy / Clause", shape: "Diamond", color: "#E8A849" },
+    { group: "Fact", label: "Fact / Entity", shape: "Circle", color: "#38BDF8" },
+    { group: "Correction", label: "Correction", shape: "Hexagon", color: "#F59E0B" },
+    { group: "Proof", label: "Proof / Verdict", shape: "Shield", color: "#10B981" },
+  ];
+
+  const legendHtml = view.legendOpen
+    ? `<aside class="kg-floating-legend" aria-label="Node anatomy legend">
+        <div class="kg-legend-head">
+          <strong>Node Anatomy</strong>
+          <div class="kg-legend-mini-btns">
+            <button type="button" class="kg-mini-btn" onclick="kgSetAllGroups(true)">Show All</button>
+            <button type="button" class="kg-mini-btn" onclick="kgSetAllGroups(false)">Hide All</button>
+          </div>
+        </div>
+        <div class="kg-legend-items">
+          ${legendMeta
+            .map((m) => {
+              const hidden = view.hiddenGroups.has(m.group);
+              return `<button type="button" class="kg-legend-item${hidden ? " is-hidden-group" : ""}" onclick="kgToggleGroup('${m.group}')">
+                <span class="kg-legend-dot" style="border-color:${m.color};color:${m.color};">${m.shape[0]}</span>
+                <span class="kg-legend-name">${m.label}</span>
+                <span class="kg-legend-count mono">${groupCounts[m.group] || 0}</span>
+              </button>`;
+            })
+            .join("")}
+        </div>
+        <div class="kg-legend-edges">
+          <span><i class="kg-edge-sample solid"></i> Established</span>
+          <span><i class="kg-edge-sample dashed"></i> Superseded / Conflict</span>
+        </div>
+      </aside>`
+    : "";
+
   container.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
-      <span class="help-text">
-        <strong>${kg.node_count}</strong> Nodes · <strong>${kg.edge_count}</strong> Verified Edges
-        ${sel ? ` · Highlighting path for <strong class="mono">${escapeHtml(sel)}</strong>` : " · Click any node to glow its connected path"}
-      </span>
-      ${sel ? `<button class="btn btn-sm btn-ghost" onclick="selectKnowledgeGraphNode('${escapeHtml(sel)}')">Reset Path</button>` : ""}
+    <div class="kg-toolbar">
+      <div class="kg-stats help-text">
+        <strong class="mono">${visibleNodes.length}/${kg.node_count}</strong> Nodes &bull;
+        <strong class="mono">${visibleEdges.length}/${kg.edge_count}</strong> Edges
+        ${sel ? ` &bull; Path: <strong class="mono text-gold">${escapeHtml(sel)}</strong>` : " &bull; Click any node to trace its path"}
+      </div>
+      <div class="kg-controls">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgZoom(-0.15)" title="Zoom out" aria-label="Zoom out">&minus;</button>
+        <span class="kg-zoom-readout mono">${Math.round(view.zoom * 100)}%</span>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgZoom(0.15)" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgToggleEdges()">Edges: ${view.showEdges ? "On" : "Off"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgToggleLabels()">Labels: ${view.showLabels ? "On" : "Off"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgToggleLegend()">${view.legendOpen ? "Hide Legend" : "Legend"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgResetView()">Reset</button>
+      </div>
     </div>
-    <div class="viz-container" style="margin-bottom:14px;">
-      <svg viewBox="0 0 ${svgW} ${svgH}" width="100%" height="${svgH}">
-        <defs>
-          <filter id="kgStringGlow" x="-30%" y="-30%" width="160%" height="160%">
-            <feGaussianBlur stdDeviation="3.5" result="blur"/>
-            <feMerge>
-              <feMergeNode in="blur"/>
-              <feMergeNode in="blur"/>
-              <feMergeNode in="SourceGraphic"/>
-            </feMerge>
-          </filter>
-        </defs>
-        <text x="20" y="16" font-size="10" font-weight="700" fill="#71717a">SOURCES &amp; ENTITIES</text>
-        <text x="245" y="16" font-size="10" font-weight="700" fill="#71717a">POLICY CLAUSES</text>
-        <text x="470" y="16" font-size="10" font-weight="700" fill="#71717a">ATTRIBUTES</text>
-        <text x="695" y="16" font-size="10" font-weight="700" fill="#71717a">PROOF &amp; VERDICT</text>
-        ${edgesSvg}
-        ${nodesSvg}
-      </svg>
+    <div class="kg-canvas-wrap">
+      <div class="kg-svg-scroll">
+        <svg viewBox="0 0 ${svgW} ${svgH}" width="${Math.round(svgW * view.zoom)}" height="${Math.round(svgH * view.zoom)}" class="kg-svg" role="img" aria-label="Evidence Knowledge Graph">
+          <defs>
+            <filter id="kgStringGlow" x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur stdDeviation="3.2" result="blur"/>
+              <feMerge>
+                <feMergeNode in="blur"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+          <text x="20" y="18" font-size="10" font-weight="700" fill="#71717A">SOURCES &amp; ENTITIES</text>
+          <text x="248" y="18" font-size="10" font-weight="700" fill="#71717A">POLICY CLAUSES</text>
+          <text x="476" y="18" font-size="10" font-weight="700" fill="#71717A">ATTRIBUTES</text>
+          <text x="704" y="18" font-size="10" font-weight="700" fill="#71717A">PROOF &amp; VERDICT</text>
+          ${edgesSvg}
+          ${nodesSvg}
+        </svg>
+        ${visibleNodes.length === 0 ? `<div class="kg-empty-filter">All node groups are hidden. Click <strong>Show All</strong> or <strong>Reset</strong>.</div>` : ""}
+      </div>
+      ${legendHtml}
     </div>
-    <details class="bulk-details">
+    <details class="bulk-details" style="margin-top:12px;">
       <summary>Inspect All ${kg.edge_count} Verified Graph Edges</summary>
       <ul style="margin:8px 0 0;padding-left:18px;font-size:12px;" class="mono">
         ${kg.edges.map((e) => `<li>${escapeHtml(e.source)} <strong>${escapeHtml(e.relation)}</strong> ${escapeHtml(e.target)}</li>`).join("")}
