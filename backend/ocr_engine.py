@@ -83,6 +83,15 @@ def run_subprocess_with_timeout(
         }
 
 
+def _safe_op_counter(name: str) -> None:
+    try:
+        from .observability import record_op_counter
+
+        record_op_counter(name)
+    except Exception:
+        pass
+
+
 def extract_text_with_timeout(
     provider: OCRProvider,
     image_bytes: bytes,
@@ -92,6 +101,7 @@ def extract_text_with_timeout(
     effective_timeout = OCR_TIMEOUT_S if timeout_s is None else max(0.05, float(timeout_s))
     acquired = _OCR_SEMAPHORE.acquire(timeout=effective_timeout)
     if not acquired:
+        _safe_op_counter("ocr_timeout")
         return OCRResult(
             text="",
             confidence=None,
@@ -103,9 +113,12 @@ def extract_text_with_timeout(
         pool = ThreadPoolExecutor(max_workers=1)
         try:
             future = pool.submit(provider.extract_text, image_bytes)
-            return future.result(timeout=effective_timeout)
+            result = future.result(timeout=effective_timeout)
+            _safe_op_counter("ocr_success" if result.quality_status not in {"timeout", "error"} else f"ocr_{result.quality_status}")
+            return result
         except FuturesTimeoutError:
             future.cancel()
+            _safe_op_counter("ocr_timeout")
             return OCRResult(
                 text="",
                 confidence=None,
@@ -114,6 +127,7 @@ def extract_text_with_timeout(
                 warnings=[f"OCR processing exceeded timeout ({effective_timeout:.1f}s)."],
             )
         except Exception:
+            _safe_op_counter("ocr_error")
             return OCRResult(
                 text="",
                 confidence=None,

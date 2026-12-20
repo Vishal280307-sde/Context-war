@@ -31,6 +31,15 @@ def _sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+def _safe_op_counter(name: str) -> None:
+    try:
+        from .observability import record_op_counter
+
+        record_op_counter(name)
+    except Exception:
+        pass
+
+
 def create_coordinated_backup(
     source_db: Optional[Path] = None,
     library_dir: Optional[Path] = None,
@@ -47,47 +56,47 @@ def create_coordinated_backup(
     archive_path = dest_dir / f"{backup_id}.tar.gz"
     tmp_archive = dest_dir / f".{backup_id}.tar.gz.tmp"
 
-    with tempfile.TemporaryDirectory(prefix="cw_bk_") as work_str:
-        work = Path(work_str)
-        snap_db = work / "database.db"
+    try:
+        with tempfile.TemporaryDirectory(prefix="cw_bk_") as work_str:
+            work = Path(work_str)
+            snap_db = work / "database.db"
 
-        src_conn = connect(src_db)
-        dst_conn = sqlite3.connect(str(snap_db), timeout=10.0)
-        try:
-            src_conn.backup(dst_conn)
-        finally:
-            dst_conn.close()
-            src_conn.close()
+            src_conn = connect(src_db)
+            dst_conn = sqlite3.connect(str(snap_db), timeout=10.0)
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+                src_conn.close()
 
-        ok, detail = verify_sqlite_integrity(snap_db)
-        if not ok:
-            raise RuntimeError(f"Snapshot DB failed integrity check: {detail}")
+            ok, detail = verify_sqlite_integrity(snap_db)
+            if not ok:
+                raise RuntimeError(f"Snapshot DB failed integrity check: {detail}")
 
-        file_manifest: list[dict[str, Any]] = []
-        if src_lib.is_dir():
-            for fpath in sorted(p for p in src_lib.rglob("*") if p.is_file()):
-                rel = fpath.relative_to(src_lib).as_posix()
-                file_manifest.append(
-                    {
-                        "rel_path": rel,
-                        "size_bytes": fpath.stat().st_size,
-                        "sha256": _sha256_file(fpath),
-                    }
-                )
+            file_manifest: list[dict[str, Any]] = []
+            if src_lib.is_dir():
+                for fpath in sorted(p for p in src_lib.rglob("*") if p.is_file()):
+                    rel = fpath.relative_to(src_lib).as_posix()
+                    file_manifest.append(
+                        {
+                            "rel_path": rel,
+                            "size_bytes": fpath.stat().st_size,
+                            "sha256": _sha256_file(fpath),
+                        }
+                    )
 
-        manifest = {
-            "backup_id": backup_id,
-            "format_version": BACKUP_FORMAT_VERSION,
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "db_sha256": _sha256_file(snap_db),
-            "db_size_bytes": snap_db.stat().st_size,
-            "file_count": len(file_manifest),
-            "file_manifest": file_manifest,
-        }
-        manifest_path = work / "manifest.json"
-        manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+            manifest = {
+                "backup_id": backup_id,
+                "format_version": BACKUP_FORMAT_VERSION,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "db_sha256": _sha256_file(snap_db),
+                "db_size_bytes": snap_db.stat().st_size,
+                "file_count": len(file_manifest),
+                "file_manifest": file_manifest,
+            }
+            manifest_path = work / "manifest.json"
+            manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-        try:
             with tarfile.open(str(tmp_archive), "w:gz") as tar:
                 tar.add(str(manifest_path), arcname="manifest.json")
                 tar.add(str(snap_db), arcname="database.db")
@@ -97,10 +106,12 @@ def create_coordinated_backup(
                         arcname=f"library_files/{item['rel_path']}",
                     )
             os.replace(str(tmp_archive), str(archive_path))
-        except Exception:
-            tmp_archive.unlink(missing_ok=True)
-            raise
+    except Exception:
+        tmp_archive.unlink(missing_ok=True)
+        _safe_op_counter("backup_failure")
+        raise
 
+    _safe_op_counter("backup_success")
     return {
         "status": "ok",
         "backup_id": backup_id,

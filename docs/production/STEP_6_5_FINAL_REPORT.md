@@ -2,7 +2,7 @@
 
 **Branch:** `feature/step-5a-integration-hardening`  
 **Starting Commit:** `7a2480d`  
-**Full Regression Suite:** `pytest -p no:cacheprovider -q tests` → **`273 passed, 0 failed, 0 skipped, 1 warning in 35.59s`**
+**Full Regression Suite:** `pytest -p no:cacheprovider -q tests` → **`277 passed, 0 failed, 0 skipped, 1 warning in 36.90s`** (updated in Step 6.5.2 after wiring `record_op_counter()` into OCR, LLM, and backup paths)
 
 ---
 

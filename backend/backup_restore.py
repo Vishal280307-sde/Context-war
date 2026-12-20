@@ -44,6 +44,15 @@ def verify_sqlite_integrity(db_path: Path) -> tuple[bool, str]:
         return False, f"SQLite error: {exc}"
 
 
+def _safe_op_counter(name: str) -> None:
+    try:
+        from .observability import record_op_counter
+
+        record_op_counter(name)
+    except Exception:
+        pass
+
+
 def create_backup(
     source_db: Optional[Path] = None,
     backup_dir: Optional[Path] = None,
@@ -56,6 +65,7 @@ def create_backup(
     ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     dest_path = dest_dir / f"context_war_backup_{ts}.db"
     if dest_path.exists():
+        _safe_op_counter("backup_failure")
         raise FileExistsError(f"Refusing to overwrite existing backup: {dest_path.name}")
 
     src_conn = connect(src_path)
@@ -67,6 +77,7 @@ def create_backup(
         src_conn.close()
         if dest_path.exists():
             dest_path.unlink(missing_ok=True)
+        _safe_op_counter("backup_failure")
         raise
     else:
         dst_conn.close()
@@ -75,7 +86,10 @@ def create_backup(
     ok, detail = verify_sqlite_integrity(dest_path)
     if not ok:
         dest_path.unlink(missing_ok=True)
+        _safe_op_counter("backup_failure")
         raise RuntimeError(f"Created backup failed integrity check: {detail}")
+
+    _safe_op_counter("backup_success")
 
     lib_files_count = 0
     if LIBRARY_FILES_DIR.is_dir():
