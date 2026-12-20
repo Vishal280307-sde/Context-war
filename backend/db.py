@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import random
 import sqlite3
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -291,6 +293,29 @@ def run_migrations(conn: sqlite3.Connection) -> int:
     return LATEST_SCHEMA_VERSION
 
 
+def _ensure_wal_mode(conn: sqlite3.Connection, max_attempts: int = 8) -> str:
+    """Switch SQLite journal_mode to WAL with bounded backoff on transient lock contention."""
+    for attempt in range(max_attempts):
+        try:
+            cur_row = conn.execute("PRAGMA journal_mode").fetchone()
+            cur_mode = str(cur_row[0]).lower() if cur_row else ""
+            if cur_mode in {"wal", "memory"}:
+                return cur_mode
+            mode_row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
+            mode = str(mode_row[0]).lower() if mode_row else ""
+            if mode in {"wal", "memory"}:
+                return mode
+            raise RuntimeError(f"Unexpected SQLite journal_mode: {mode!r}")
+        except sqlite3.OperationalError as exc:
+            msg = str(exc).lower()
+            if ("locked" in msg or "busy" in msg) and attempt + 1 < max_attempts:
+                delay = min(0.25, 0.02 * (2**attempt)) + random.uniform(0.0, 0.02)
+                time.sleep(delay)
+                continue
+            raise
+    raise RuntimeError("Failed to enable SQLite WAL mode after bounded retries.")
+
+
 def initialize_database(db_path: Optional[Path] = None) -> Path:
     """Ensure DB directory exists, enable WAL mode, and apply pending migrations once per path."""
     target = (db_path or get_db_path()).resolve()
@@ -303,10 +328,7 @@ def initialize_database(db_path: Optional[Path] = None) -> Path:
             conn = sqlite3.connect(key, timeout=CONNECT_TIMEOUT_S)
             try:
                 _apply_connection_pragmas(conn)
-                mode_row = conn.execute("PRAGMA journal_mode = WAL").fetchone()
-                mode = str(mode_row[0]).lower() if mode_row else ""
-                if mode not in {"wal", "memory"}:
-                    raise RuntimeError(f"Unexpected SQLite journal_mode: {mode!r}")
+                _ensure_wal_mode(conn)
                 run_migrations(conn)
             finally:
                 conn.close()
