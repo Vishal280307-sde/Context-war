@@ -520,10 +520,13 @@
       <!-- VIEW 2: CASE WORKSPACE -->
       <section id="view-workspace" class="view">
         <div class="workspace-grid">
-          <div class="card">
+          <div class="card noon-card">
             <div class="card-header">
-              <h3>Case Configuration</h3>
-              <span id="doc-counter" class="status-pill status-neutral">0 / 30 Documents</span>
+              <div>
+                <h3>Case Configuration</h3>
+                <span class="help-text">Define the eligibility question and ingest authoritative records</span>
+              </div>
+              <span id="doc-counter" class="status-pill status-neutral mono">0 / 30 Documents</span>
             </div>
 
             <div class="form-group">
@@ -533,14 +536,42 @@
               </select>
             </div>
 
-            <div class="form-group">
-              <label for="input-case-id">Case ID</label>
-              <input id="input-case-id" type="text" placeholder="e.g., CASE-001" value="CASE-001" />
+            <div class="ws-meta-grid">
+              <div class="form-group">
+                <label for="input-case-id">Case ID</label>
+                <input id="input-case-id" type="text" class="mono" placeholder="e.g., CASE-001" value="CASE-001" />
+              </div>
+              <div class="form-group">
+                <label for="input-question">Eligibility Question</label>
+                <textarea id="input-question" rows="2" placeholder="e.g., Does Rohan Kulkarni qualify for Meridian Tech?">Does Rohan Kulkarni qualify for the Meridian Tech placement drive?</textarea>
+              </div>
             </div>
-            <div class="form-group">
-              <label for="input-question">Eligibility Question</label>
-              <textarea id="input-question" rows="2" placeholder="e.g., Does Rohan Kulkarni qualify for Meridian Tech?">Does Rohan Kulkarni qualify for the Meridian Tech placement drive?</textarea>
+
+            <div class="divider"></div>
+            <div class="ws-upload-head">
+              <h4 class="section-subhead" style="margin:0;">Upload Case Document</h4>
+              <span class="help-text mono">Max 10 MB &bull; Up to 30 records</span>
             </div>
+            <div id="workspace-dropzone" class="ws-dropzone" tabindex="0" role="button" aria-label="Drop a document here or click to upload into this case">
+              <input id="input-file-upload" type="file" accept=".json,.txt,.pdf,.docx,.png,.jpg,.jpeg" hidden />
+              <div class="ws-dropzone-icon" aria-hidden="true">
+                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+              </div>
+              <div class="ws-dropzone-copy">
+                <strong>Drop a document here, or <span class="text-gold">click to browse</span></strong>
+                <div class="ws-format-chips">
+                  <span class="ws-fmt-chip mono">PDF</span>
+                  <span class="ws-fmt-chip mono">DOCX</span>
+                  <span class="ws-fmt-chip mono">PNG</span>
+                  <span class="ws-fmt-chip mono">JPG</span>
+                  <span class="ws-fmt-chip mono">JPEG</span>
+                  <span class="ws-fmt-chip mono">JSON</span>
+                  <span class="ws-fmt-chip mono">TXT</span>
+                </div>
+                <p class="help-text" style="margin:4px 0 0;">Binary files are parsed &amp; OCR-extracted via backend ingestion; JSON &amp; TXT import directly.</p>
+              </div>
+            </div>
+            <div id="workspace-upload-status" class="ws-upload-status hidden" role="status" aria-live="polite"></div>
 
             <div class="divider"></div>
             <h4 class="section-subhead">Add Individual Record</h4>
@@ -551,19 +582,13 @@
             </div>
             <p id="doc-validation-msg" class="validation-msg"></p>
 
-            <div class="divider"></div>
-            <details class="bulk-details">
-              <summary>Bulk Input or Upload Document (PDF / DOCX / Image / JSON / TXT)</summary>
-              <p class="help-text">Paste lines as <code>D1: text...</code> or a JSON array <code>[{"id":"D1","text":"..."}]</code>, or upload a <code>.pdf</code>, <code>.docx</code>, <code>.png</code>, <code>.jpg</code>, <code>.json</code>, or <code>.txt</code> file.</p>
-              <textarea id="input-bulk-docs" rows="4" placeholder="D1: Meridian Tech requires CGPA >= 7.0 and zero active backlogs.&#10;D2: Rohan Kulkarni has a CGPA of 7.8."></textarea>
+            <details class="bulk-details ws-paste-details">
+              <summary>Paste Bulk Text or JSON Array (Optional)</summary>
+              <p class="help-text">Paste lines as <code>D1: text...</code> or a JSON array <code>[{"id":"D1","text":"..."}]</code>.</p>
+              <textarea id="input-bulk-docs" rows="3" placeholder="D1: Meridian Tech requires CGPA >= 7.0 and zero active backlogs.&#10;D2: Rohan Kulkarni has a CGPA of 7.8."></textarea>
               <div class="bulk-actions">
                 <button id="btn-parse-bulk" class="btn btn-sm btn-ghost">Import Records</button>
-                <label id="label-ws-file-upload" class="btn btn-sm btn-ghost file-label">
-                  Upload File
-                  <input id="input-file-upload" type="file" accept=".json,.txt,.pdf,.docx,.png,.jpg,.jpeg" hidden />
-                </label>
               </div>
-              <p id="workspace-upload-status" class="help-text" style="margin-top:6px;"></p>
             </details>
 
             <div class="divider"></div>
@@ -585,16 +610,44 @@
             </div>
 
             <div class="workspace-actions">
-              <button id="btn-clear-case" class="btn btn-ghost">Clear Case</button>
-              <button id="btn-run-analysis" class="btn btn-primary">Analyze Case</button>
+              <span id="ws-analyze-readiness" class="help-text">Add documents to begin analysis.</span>
+              <div class="ws-action-btns">
+                <button id="btn-clear-case" class="btn btn-ghost">Clear Case</button>
+                <button id="btn-run-analysis" class="btn btn-primary">Analyze Case</button>
+              </div>
             </div>
           </div>
 
-          <div class="card">
+          <div class="card noon-card">
             <div class="card-header">
-              <h3>Submitted Document Packet</h3>
-              <span class="help-text">Edit or remove records before running analysis</span>
+              <div>
+                <h3>Submitted Document Packet</h3>
+                <span class="help-text">Inspect extraction status, edit text, or remove records before analysis</span>
+              </div>
             </div>
+
+            <div id="ws-packet-overview" class="ws-packet-overview">
+              <div class="ws-pkt-stat">
+                <span>Records</span>
+                <strong id="ws-pkt-total" class="mono">0 / 30</strong>
+              </div>
+              <div class="ws-pkt-stat">
+                <span>Extracted</span>
+                <strong id="ws-pkt-extracted" class="mono text-emerald">0</strong>
+              </div>
+              <div class="ws-pkt-stat">
+                <span>Needs Review</span>
+                <strong id="ws-pkt-review" class="mono" style="color:var(--amber);">0</strong>
+              </div>
+              <div class="ws-pkt-stat">
+                <span>Failed</span>
+                <strong id="ws-pkt-failed" class="mono" style="color:var(--coral);">0</strong>
+              </div>
+            </div>
+            <div class="ws-capacity-track" aria-label="Packet capacity">
+              <div id="ws-capacity-fill" class="ws-capacity-fill" style="width:0%"></div>
+            </div>
+
             <div id="doc-list-preview" class="doc-list"></div>
           </div>
         </div>
@@ -623,6 +676,13 @@
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
                 Upload Documents
               </button>
+            </div>
+
+            <div id="library-status-strip" class="lib-status-strip">
+              <div class="lib-stat-pill"><span class="status-dot dot-live"></span><span>Total</span><strong id="lib-stat-total" class="mono">0</strong></div>
+              <div class="lib-stat-pill"><span class="status-dot dot-eligible"></span><span>Extracted</span><strong id="lib-stat-extracted" class="mono">0</strong></div>
+              <div class="lib-stat-pill"><span class="status-dot dot-insufficient"></span><span>Needs Review</span><strong id="lib-stat-review" class="mono">0</strong></div>
+              <div class="lib-stat-pill"><span class="status-dot dot-ineligible"></span><span>Failed</span><strong id="lib-stat-failed" class="mono">0</strong></div>
             </div>
 
             <div id="library-dropzone" class="library-dropzone" tabindex="0" role="button" aria-label="Drag and drop academic documents or click to browse">
@@ -658,7 +718,7 @@
 
             <div id="library-upload-queue" class="library-upload-queue hidden"></div>
 
-            <div class="library-filters-row">
+            <div class="library-filters-row lib-filters-extended">
               <div class="library-search-wrap">
                 <input id="library-search-input" type="search" placeholder="Search documents by name or ID (e.g., LIB-001)..." />
               </div>
@@ -675,6 +735,22 @@
                 </button>
                 <div class="cw-select-panel hidden" role="listbox" aria-label="Filter by category"></div>
               </div>
+              <select id="library-filter-status" aria-label="Filter by extraction status">
+                <option value="all">Status: All</option>
+                <option value="success">Extracted</option>
+                <option value="needs_review">Needs Review</option>
+                <option value="partial">Partial</option>
+                <option value="failed">Failed</option>
+                <option value="pending">Pending</option>
+              </select>
+              <select id="library-filter-type" aria-label="Filter by file type">
+                <option value="all">Type: All</option>
+                <option value="PDF">PDF</option>
+                <option value="DOCX">DOCX</option>
+                <option value="DOC">DOC</option>
+                <option value="PNG">PNG</option>
+                <option value="JPG">JPG</option>
+              </select>
               <select id="library-sort-select" aria-label="Sort documents">
                 <option value="newest">Sort: Newest First</option>
                 <option value="oldest">Sort: Oldest First</option>

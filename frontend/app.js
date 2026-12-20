@@ -290,31 +290,129 @@ window.loadSavedCase = async function (recordId) {
 };
 
 // --- Case Workspace ---
+function ensureDocMetaMap() {
+  if (!state.docMeta) state.docMeta = {};
+  return state.docMeta;
+}
+
+function setWorkspaceUploadStatus(message, tone = "info") {
+  const statusEl = document.getElementById("workspace-upload-status");
+  if (!statusEl) return;
+  if (!message) {
+    statusEl.className = "ws-upload-status hidden";
+    statusEl.textContent = "";
+    return;
+  }
+  statusEl.className = `ws-upload-status is-${tone}`;
+  statusEl.textContent = message;
+}
+
 function renderDocList() {
+  const metaMap = ensureDocMetaMap();
+  const docs = state.documents || [];
+  const total = docs.length;
+  const maxDocs = 30;
+
   const counter = document.getElementById("doc-counter");
-  counter.textContent = `${state.documents.length} / 30 Documents`;
-  counter.className = `badge ${state.documents.length > 30 ? "badge-ineligible" : "badge-neutral"}`;
+  if (counter) {
+    counter.textContent = `${total} / ${maxDocs} Documents`;
+    counter.className = `status-pill mono ${total > maxDocs ? "status-ineligible" : "status-neutral"}`;
+  }
+
+  let extractedCount = 0;
+  let reviewCount = 0;
+  let failedCount = 0;
+  docs.forEach((doc) => {
+    const m = metaMap[doc.id];
+    if (!m) return;
+    if (m.extraction_status === "success") extractedCount += 1;
+    else if (m.extraction_status === "needs_review" || m.extraction_status === "partial") reviewCount += 1;
+    else if (m.extraction_status === "failed") failedCount += 1;
+  });
+
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setTxt("ws-pkt-total", `${total} / ${maxDocs}`);
+  setTxt("ws-pkt-extracted", extractedCount);
+  setTxt("ws-pkt-review", reviewCount);
+  setTxt("ws-pkt-failed", failedCount);
+
+  const capFill = document.getElementById("ws-capacity-fill");
+  if (capFill) {
+    const pct = Math.min(100, (total / maxDocs) * 100);
+    capFill.style.width = `${pct.toFixed(1)}%`;
+    capFill.classList.toggle("is-over", total > maxDocs);
+  }
+
+  const readinessEl = document.getElementById("ws-analyze-readiness");
+  if (readinessEl) {
+    if (total === 0) {
+      readinessEl.textContent = "Add documents to begin analysis.";
+    } else if (total > maxDocs) {
+      readinessEl.textContent = `Packet exceeds limit (${total}/${maxDocs}). Remove ${total - maxDocs} record(s).`;
+    } else if (failedCount > 0) {
+      readinessEl.textContent = `${failedCount} failed record(s) — review before analyzing.`;
+    } else if (reviewCount > 0) {
+      readinessEl.textContent = `${reviewCount} record(s) flagged for review.`;
+    } else {
+      readinessEl.textContent = `Ready to analyze ${total} record${total === 1 ? "" : "s"}.`;
+    }
+  }
 
   const container = document.getElementById("doc-list-preview");
-  if (!state.documents.length) {
-    container.innerHTML = `<p class="help-text">No documents added yet. Add individual records or paste bulk text.</p>`;
+  if (!container) return;
+  if (!total) {
+    container.innerHTML = `<div class="ws-empty-packet">
+      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--gold)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      <strong>Packet is empty</strong>
+      <p class="help-text">Upload a PDF, DOCX, PNG, JPG, JSON, or TXT file, add an individual record, or attach from your Document Library.</p>
+    </div>`;
     return;
   }
 
-  container.innerHTML = state.documents
-    .map(
-      (doc, idx) => `
+  container.innerHTML = docs
+    .map((doc, idx) => {
+      const m = metaMap[doc.id] || null;
+      let statusBadge = `<span class="status-pill status-neutral">Manual</span>`;
+      if (m && m.extraction_status) {
+        if (m.extraction_status === "success") statusBadge = `<span class="status-pill status-eligible">Extracted</span>`;
+        else if (m.extraction_status === "needs_review" || m.extraction_status === "partial") statusBadge = `<span class="status-pill status-insufficient">Needs Review</span>`;
+        else if (m.extraction_status === "failed") statusBadge = `<span class="status-pill status-ineligible">Failed</span>`;
+        else statusBadge = `<span class="status-pill status-neutral">${escapeHtml(m.extraction_status)}</span>`;
+      }
+      const metaChips = [];
+      if (m && m.file_type) metaChips.push(`<span class="ws-fmt-chip mono">${escapeHtml(m.file_type)}</span>`);
+      if (m && m.filename) metaChips.push(`<span class="help-text mono" title="${escapeHtml(m.filename)}">${escapeHtml(m.filename)}</span>`);
+      if (m && m.extraction_method) metaChips.push(`<span class="ws-fmt-chip mono">${escapeHtml(m.extraction_method)}</span>`);
+      if (m && m.ocr_confidence !== null && m.ocr_confidence !== undefined) {
+        metaChips.push(`<span class="ws-fmt-chip mono">OCR ${(m.ocr_confidence * 100).toFixed(0)}%</span>`);
+      }
+      if (m && m.page_count) {
+        metaChips.push(`<span class="ws-fmt-chip mono">${m.page_count}p</span>`);
+      }
+      const reviewNote =
+        m && Array.isArray(m.review_reasons) && m.review_reasons.length
+          ? `<div class="ws-doc-warning">${m.review_reasons.map((r) => escapeHtml(r)).join(" • ")}</div>`
+          : "";
+      return `
     <div class="doc-item">
       <div class="doc-item-head">
-        <span class="doc-id-tag">${escapeHtml(doc.id)}</span>
+        <div class="doc-item-id-group">
+          <span class="doc-id-tag">${escapeHtml(doc.id)}</span>
+          ${statusBadge}
+        </div>
         <div class="doc-item-actions">
-          <button class="btn btn-sm btn-secondary" onclick="editDoc(${idx})">Edit</button>
+          <button class="btn btn-sm btn-ghost" onclick="editDoc(${idx})">Edit</button>
           <button class="btn btn-sm btn-danger-outline" onclick="removeDoc(${idx})">Remove</button>
         </div>
       </div>
+      ${metaChips.length ? `<div class="doc-item-meta">${metaChips.join("")}</div>` : ""}
       <div class="doc-item-text">${escapeHtml(doc.text)}</div>
-    </div>`
-    )
+      ${reviewNote}
+    </div>`;
+    })
     .join("");
 }
 
@@ -328,6 +426,8 @@ window.editDoc = function (idx) {
 };
 
 window.removeDoc = function (idx) {
+  const doc = state.documents[idx];
+  if (doc && state.docMeta) delete state.docMeta[doc.id];
   state.documents.splice(idx, 1);
   renderDocList();
 };
@@ -2044,11 +2144,39 @@ document.addEventListener("DOMContentLoaded", () => {
     e.target.value = "";
     handleWorkspaceFileUpload(file);
   });
+  const wsDropzone = document.getElementById("workspace-dropzone");
+  const wsFileInput = document.getElementById("input-file-upload");
+  if (wsDropzone && wsFileInput) {
+    wsDropzone.addEventListener("click", () => wsFileInput.click());
+    wsDropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        wsFileInput.click();
+      }
+    });
+    wsDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      wsDropzone.classList.add("is-dragover");
+    });
+    wsDropzone.addEventListener("dragleave", () => wsDropzone.classList.remove("is-dragover"));
+    wsDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      wsDropzone.classList.remove("is-dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleWorkspaceFileUpload(file);
+    });
+  }
+  const libFilterStatus = document.getElementById("library-filter-status");
+  if (libFilterStatus) libFilterStatus.addEventListener("change", renderLibraryDocuments);
+  const libFilterType = document.getElementById("library-filter-type");
+  if (libFilterType) libFilterType.addEventListener("change", renderLibraryDocuments);
   const refreshBmBtn = document.getElementById("btn-refresh-benchmark");
   if (refreshBmBtn) refreshBmBtn.addEventListener("click", loadBenchmarkReport);
   document.getElementById("btn-clear-case").addEventListener("click", () => {
     state.documents = [];
+    state.docMeta = {};
     state.analysis = null;
+    setWorkspaceUploadStatus("");
     renderDocList();
     renderAnalysis();
   });
@@ -2995,6 +3123,25 @@ function renderLibraryDocuments() {
   const grid = document.getElementById("library-doc-grid");
   if (!badge || !emptyEl || !grid) return;
 
+  const allDocs = libraryState.documents || [];
+  let extractedCount = 0;
+  let reviewCount = 0;
+  let failedCount = 0;
+  allDocs.forEach((doc) => {
+    const st = doc.extraction_status || "pending";
+    if (st === "success") extractedCount += 1;
+    else if (st === "needs_review" || st === "partial") reviewCount += 1;
+    else if (st === "failed") failedCount += 1;
+  });
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setTxt("lib-stat-total", libraryState.total);
+  setTxt("lib-stat-extracted", extractedCount);
+  setTxt("lib-stat-review", reviewCount);
+  setTxt("lib-stat-failed", failedCount);
+
   badge.textContent = `${libraryState.total} Document${libraryState.total === 1 ? "" : "s"}`;
 
   if (libraryState.total === 0) {
@@ -3004,19 +3151,30 @@ function renderLibraryDocuments() {
   }
   emptyEl.classList.add("hidden");
 
-  if (!libraryState.documents.length) {
-    grid.innerHTML = `<div class="card empty-state"><p class="help-text">No documents match your current search or category filter.</p></div>`;
+  const statusFilter = document.getElementById("library-filter-status")?.value || "all";
+  const typeFilter = document.getElementById("library-filter-type")?.value || "all";
+  const visibleDocs = allDocs.filter((doc) => {
+    const st = doc.extraction_status || "pending";
+    if (statusFilter !== "all" && st !== statusFilter) return false;
+    if (typeFilter !== "all" && String(doc.file_type || "").toUpperCase() !== typeFilter.toUpperCase()) return false;
+    return true;
+  });
+
+  if (!visibleDocs.length) {
+    grid.innerHTML = `<div class="card empty-state"><p class="help-text">No documents match your current search, category, status, or file-type filter.</p></div>`;
     return;
   }
 
-  grid.innerHTML = libraryState.documents
+  grid.innerHTML = visibleDocs
     .map((doc) => {
       const extStatus = doc.extraction_status || "pending";
       const extBadgeClass =
         extStatus === "success"
-          ? "status-live"
+          ? "status-eligible"
           : extStatus === "failed"
-          ? "status-failed"
+          ? "status-ineligible"
+          : extStatus === "needs_review" || extStatus === "partial"
+          ? "status-insufficient"
           : "status-neutral";
       const extLabel =
         extStatus === "success"
@@ -3029,25 +3187,31 @@ function renderLibraryDocuments() {
           ? "Failed"
           : "Pending";
       const showRetry = extStatus === "needs_review" || extStatus === "partial" || extStatus === "failed";
+      const details = doc.extraction_details || {};
+      const ocrChip =
+        details.ocr_confidence !== null && details.ocr_confidence !== undefined
+          ? `<span class="ws-fmt-chip mono">OCR ${(details.ocr_confidence * 100).toFixed(0)}%</span>`
+          : "";
       const detectedHint =
         doc.detected_category && doc.detected_category !== doc.category
-          ? `<span class="help-text">Detected: ${escapeHtml(doc.detected_category)}</span>`
+          ? `<span class="lib-detected-hint">Detected: ${escapeHtml(doc.detected_category)}</span>`
           : "";
       return `
-    <article class="lib-doc-card" data-doc-id="${doc.id}">
+    <article class="lib-doc-card lib-card-${extStatus === "success" ? "ok" : extStatus === "failed" ? "fail" : extStatus === "needs_review" || extStatus === "partial" ? "warn" : "neutral"}" data-doc-id="${doc.id}">
       <div class="lib-doc-head">
         <div class="lib-doc-id-row">
           <span class="doc-id-tag">${escapeHtml(doc.doc_code)}</span>
           <span class="badge badge-neutral mono">${escapeHtml(doc.file_type)}</span>
+          ${ocrChip}
         </div>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <span class="status-pill ${extBadgeClass}">${extLabel}</span>
-          <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
-        </div>
+        <span class="status-pill ${extBadgeClass}">${extLabel}</span>
       </div>
       <h4 class="lib-doc-title" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</h4>
       <div class="lib-doc-meta">
-        <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
+        <div class="lib-doc-cat-row">
+          <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
+          <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
+        </div>
         ${detectedHint}
         <span class="help-text mono">${formatBytes(doc.size_bytes)} &bull; ${formatLibDate(doc.created_at)}</span>
       </div>
@@ -3210,21 +3374,33 @@ window.previewLibraryDoc = function (docId) {
     ? `<div class="validation-msg" style="margin:10px 0;">${reviewReasons.map((r) => `<div>&bull; ${escapeHtml(r)}</div>`).join("")}</div>`
     : "";
   const traceBlock = traces.length
-    ? `<details style="margin:10px 0;"><summary class="help-text"><strong>Page-Level Evidence Traces (${traces.length})</strong></summary><ul class="help-text" style="padding-left:16px;">${traces
-        .map(
-          (t) =>
-            `<li><span class="mono">p.${t.page_number || 1}</span> <strong>${escapeHtml(t.field_name)}</strong>: ${escapeHtml(String(t.field_value))} (${escapeHtml(t.validation_status)})</li>`
-        )
-        .join("")}</ul></details>`
+    ? `<div class="lib-trace-box">
+        <div class="lib-trace-head"><strong>Page-Level Evidence Traces (${traces.length})</strong></div>
+        <ul class="lib-trace-list">${traces
+          .map(
+            (t) =>
+              `<li><span class="ws-fmt-chip mono">p.${t.page_number || 1}</span> <strong>${escapeHtml(t.field_name)}</strong>: <span class="mono">${escapeHtml(String(t.field_value))}</span> <span class="status-pill ${t.validation_status === "valid" ? "status-eligible" : "status-insufficient"}">${escapeHtml(t.validation_status)}</span></li>`
+          )
+          .join("")}</ul>
+      </div>`
     : "";
 
+  const metaItems = [
+    ["Category", doc.category],
+    ["Type / Size", `${doc.file_type} • ${formatBytes(doc.size_bytes)}`],
+    ["Verification", doc.verification_status || "unverified"],
+    ["Method", details.extraction_method || "n/a"],
+  ];
+  if (details.ocr_confidence !== null && details.ocr_confidence !== undefined) {
+    metaItems.push(["OCR Confidence", `${(details.ocr_confidence * 100).toFixed(0)}%`]);
+  }
+  if (details.page_count) {
+    metaItems.push(["Pages", String(details.page_count)]);
+  }
+
   body.innerHTML = `
-    <div class="lib-preview-meta">
-      <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
-      <span class="badge badge-neutral mono">${escapeHtml(doc.file_type)} &bull; ${formatBytes(doc.size_bytes)}</span>
-      <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
-      <span class="badge badge-neutral mono">Method: ${escapeHtml(details.extraction_method || "n/a")}</span>
-      ${ocrLine}
+    <div class="lib-preview-meta-grid">
+      ${metaItems.map(([k, v]) => `<div class="lib-pm-cell"><span>${escapeHtml(k)}</span><strong class="mono">${escapeHtml(v)}</strong></div>`).join("")}
     </div>
     ${reviewBlock}
     <div class="lib-preview-viewer">${mediaPreview}</div>
@@ -3243,7 +3419,10 @@ window.previewLibraryDoc = function (docId) {
   openPanel("library-preview-drawer");
 };
 
+let _libActionInFlight = false;
 window.retryLibraryExtraction = async function (docId) {
+  if (_libActionInFlight) return;
+  _libActionInFlight = true;
   try {
     const res = await fetch(`/api/library/documents/${docId}/retry-extraction`, { method: "POST" });
     if (!res.ok) {
@@ -3257,12 +3436,15 @@ window.retryLibraryExtraction = async function (docId) {
     }
   } catch {
     setLibraryFeedback("Network error while retrying extraction.", "error");
+  } finally {
+    _libActionInFlight = false;
   }
 };
 
 window.saveLibraryExtractedText = async function (docId) {
   const ta = document.getElementById("lib-extracted-text-edit");
-  if (!ta) return;
+  if (!ta || _libActionInFlight) return;
+  _libActionInFlight = true;
   try {
     const res = await fetch(`/api/library/documents/${docId}`, {
       method: "PATCH",
@@ -3278,6 +3460,8 @@ window.saveLibraryExtractedText = async function (docId) {
     window.previewLibraryDoc(docId);
   } catch {
     setLibraryFeedback("Network error while saving attachment text.", "error");
+  } finally {
+    _libActionInFlight = false;
   }
 };
 
@@ -3560,22 +3744,15 @@ function setLibraryFeedback(message, kind = "info") {
 
 let _wsUploadInFlight = false;
 async function handleWorkspaceFileUpload(file) {
-  const statusEl = document.getElementById("workspace-upload-status");
   const ext = "." + (file.name.split(".").pop() || "").toLowerCase();
   if (ext === ".json" || ext === ".txt") {
     const reader = new FileReader();
     reader.onload = () => {
       parseBulkDocuments(String(reader.result));
-      if (statusEl) {
-        statusEl.style.color = "#6ee7b7";
-        statusEl.textContent = `Imported text records from ${file.name}.`;
-      }
+      setWorkspaceUploadStatus(`Imported text records from ${file.name} (${ext.toUpperCase().slice(1)}).`, "success");
     };
     reader.onerror = () => {
-      if (statusEl) {
-        statusEl.style.color = "#fca5a5";
-        statusEl.textContent = `Could not read ${file.name}.`;
-      }
+      setWorkspaceUploadStatus(`Could not read ${file.name}.`, "error");
     };
     reader.readAsText(file);
     return;
@@ -3583,32 +3760,23 @@ async function handleWorkspaceFileUpload(file) {
 
   const allowedBinary = [".pdf", ".docx", ".png", ".jpg", ".jpeg"];
   if (!allowedBinary.includes(ext)) {
-    if (statusEl) {
-      statusEl.style.color = "#fca5a5";
-      statusEl.textContent = `Unsupported file format "${ext}". Use PDF, DOCX, PNG, JPG, JSON, or TXT.`;
-    }
+    setWorkspaceUploadStatus(`Unsupported file format "${ext}". Use PDF, DOCX, PNG, JPG, JPEG, JSON, or TXT.`, "error");
     return;
   }
   if (file.size <= 0 || file.size > LIBRARY_MAX_BYTES) {
-    if (statusEl) {
-      statusEl.style.color = "#fca5a5";
-      statusEl.textContent = file.size <= 0 ? "Uploaded file is empty." : "File exceeds the 10 MB upload limit.";
-    }
+    setWorkspaceUploadStatus(
+      file.size <= 0 ? "Uploaded file is empty." : "File exceeds the 10 MB upload limit.",
+      "error"
+    );
     return;
   }
   if (state.documents.length >= 30) {
-    if (statusEl) {
-      statusEl.style.color = "#fca5a5";
-      statusEl.textContent = "Maximum 30 documents allowed per case.";
-    }
+    setWorkspaceUploadStatus("Maximum 30 documents allowed per case.", "error");
     return;
   }
   if (_wsUploadInFlight) return;
   _wsUploadInFlight = true;
-  if (statusEl) {
-    statusEl.style.color = "var(--text-secondary)";
-    statusEl.textContent = `Uploading & extracting ${file.name}...`;
-  }
+  setWorkspaceUploadStatus(`Uploading & extracting ${file.name}...`, "info");
 
   try {
     const b64 = await fileToBase64(file);
@@ -3620,26 +3788,35 @@ async function handleWorkspaceFileUpload(file) {
     });
     if (!res.ok) {
       const msg = await parseApiError(res, "Document ingestion failed.");
-      if (statusEl) {
-        statusEl.style.color = "#fca5a5";
-        statusEl.textContent = msg;
-      }
+      setWorkspaceUploadStatus(msg, "error");
       return;
     }
     const ingested = await res.json();
     const docText = ingested.extracted_summary_for_case || ingested.full_text || `Uploaded ${ingested.file_type}: ${file.name}`;
+    ensureDocMetaMap()[ingested.doc_id] = {
+      filename: file.name,
+      file_type: ingested.file_type,
+      extraction_status: ingested.extraction_status,
+      extraction_method: ingested.extraction_method,
+      ocr_confidence: ingested.ocr_confidence,
+      page_count: ingested.page_count,
+      review_reasons: ingested.review_reasons || [],
+    };
     state.documents.push({ id: ingested.doc_id, text: docText });
     renderDocList();
-    if (statusEl) {
-      const ocrNote = ingested.ocr_confidence != null ? ` • OCR ${(ingested.ocr_confidence * 100).toFixed(0)}%` : "";
-      statusEl.style.color = ingested.extraction_status === "failed" ? "#fca5a5" : "#6ee7b7";
-      statusEl.textContent = `Added ${ingested.doc_id} from ${file.name} (${ingested.extraction_status}${ocrNote}).`;
-    }
+    const ocrNote = ingested.ocr_confidence != null ? ` • OCR ${(ingested.ocr_confidence * 100).toFixed(0)}%` : "";
+    const tone =
+      ingested.extraction_status === "failed"
+        ? "error"
+        : ingested.extraction_status === "needs_review" || ingested.extraction_status === "partial"
+        ? "warn"
+        : "success";
+    setWorkspaceUploadStatus(
+      `Added ${ingested.doc_id} from ${file.name} — status: ${ingested.extraction_status}${ocrNote}.`,
+      tone
+    );
   } catch {
-    if (statusEl) {
-      statusEl.style.color = "#fca5a5";
-      statusEl.textContent = "Network error during document ingestion.";
-    }
+    setWorkspaceUploadStatus("Network error during document ingestion.", "error");
   } finally {
     _wsUploadInFlight = false;
   }
