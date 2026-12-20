@@ -24,7 +24,8 @@ from .security_config import (
     validate_password_strength,
 )
 
-from .db import DB_PATH, connect
+from .db import DB_PATH
+from .db_adapter import db_connect, insert_returning_id
 
 __all__ = ["DB_PATH"]
 
@@ -176,8 +177,8 @@ def _hash_token(raw_token: str) -> str:
 
 # --- Database Setup ---
 
-def _get_conn() -> sqlite3.Connection:
-    return connect()
+def _get_conn() -> Any:
+    return db_connect()
 
 
 def _log_auth_event(
@@ -261,7 +262,8 @@ def register_individual(req: IndividualRegisterRequest) -> dict[str, Any]:
         pw_hash, pw_salt = _hash_password(req.password)
         now_iso = datetime.now(timezone.utc).isoformat()
         user_uid = f"USR-{secrets.token_hex(4).upper()}"
-        cur = conn.execute(
+        user_id = insert_returning_id(
+            conn,
             """
             INSERT INTO users (
                 user_uid, email, full_name, password_hash, password_salt,
@@ -281,7 +283,6 @@ def register_individual(req: IndividualRegisterRequest) -> dict[str, Any]:
                 now_iso,
             ),
         )
-        user_id = cur.lastrowid
         raw_verify = secrets.token_urlsafe(32)
         conn.execute(
             "UPDATE verification_tokens SET used = 1 WHERE user_id = ? AND purpose = 'email_verify' AND used = 0",
@@ -318,7 +319,8 @@ def register_organization(req: OrganizationRegisterRequest) -> dict[str, Any]:
 
         now_iso = datetime.now(timezone.utc).isoformat()
         org_uid = f"ORG-{secrets.token_hex(4).upper()}"
-        org_cur = conn.execute(
+        org_id = insert_returning_id(
+            conn,
             """
             INSERT INTO organizations (
                 org_uid, name, official_email, org_type, contact_phone,
@@ -336,11 +338,11 @@ def register_organization(req: OrganizationRegisterRequest) -> dict[str, Any]:
                 now_iso,
             ),
         )
-        org_id = org_cur.lastrowid
 
         pw_hash, pw_salt = _hash_password(req.password)
         user_uid = f"USR-{secrets.token_hex(4).upper()}"
-        u_cur = conn.execute(
+        user_id = insert_returning_id(
+            conn,
             """
             INSERT INTO users (
                 user_uid, email, full_name, password_hash, password_salt,
@@ -360,7 +362,6 @@ def register_organization(req: OrganizationRegisterRequest) -> dict[str, Any]:
                 now_iso,
             ),
         )
-        user_id = u_cur.lastrowid
         raw_verify = secrets.token_urlsafe(32)
         conn.execute(
             "UPDATE verification_tokens SET used = 1 WHERE user_id = ? AND purpose = 'email_verify' AND used = 0",

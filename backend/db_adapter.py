@@ -41,6 +41,97 @@ def list_postgres_migrations() -> list[tuple[int, str, Path]]:
     return found
 
 
+def _translate_qmark_sql(sql: str) -> str:
+    """Convert SQLite '?' placeholders to PostgreSQL '%s' outside single-quoted literals."""
+    out: list[str] = []
+    in_quote = False
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_quote and i + 1 < n and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_quote = not in_quote
+        elif ch == "?" and not in_quote:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+class _PostgresCompatCursor:
+    """Thin wrapper matching sqlite3.Cursor ergonomics (.fetchone, .fetchall, .rowcount)."""
+
+    def __init__(self, cur: Any) -> None:
+        self._cur = cur
+
+    @property
+    def rowcount(self) -> int:
+        return int(self._cur.rowcount)
+
+    @property
+    def lastrowid(self) -> Optional[int]:
+        return getattr(self._cur, "lastrowid", None)
+
+    def fetchone(self) -> Any:
+        return self._cur.fetchone()
+
+    def fetchall(self) -> list[Any]:
+        return self._cur.fetchall()
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(self._cur)
+
+
+class _PostgresCompatConn:
+    """Thin wrapper around a pooled psycopg connection matching sqlite3.Connection calls."""
+
+    backend_name = "postgres"
+
+    def __init__(self, pool: Any, conn: Any) -> None:
+        self._pool = pool
+        self._conn = conn
+        self._closed = False
+
+    def execute(self, sql: str, params: tuple[Any, ...] | list[Any] = ()) -> _PostgresCompatCursor:
+        pg_sql = _translate_qmark_sql(sql)
+        cur = self._conn.cursor()
+        cur.execute(pg_sql, tuple(params) if params else None)
+        return _PostgresCompatCursor(cur)
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._pool.putconn(self._conn)
+
+
+def insert_returning_id(
+    conn: Any, sql: str, params: tuple[Any, ...] | list[Any] = ()
+) -> int:
+    """Execute an INSERT and return the generated primary-key id on both SQLite and PostgreSQL."""
+    if getattr(conn, "backend_name", "sqlite") == "postgres":
+        clean_sql = sql.rstrip().rstrip(";")
+        if "RETURNING" not in clean_sql.upper():
+            clean_sql = f"{clean_sql} RETURNING id"
+        row = conn.execute(clean_sql, params).fetchone()
+        if row is None:
+            raise RuntimeError("PostgreSQL INSERT ... RETURNING id returned no row.")
+        return int(row["id"] if isinstance(row, dict) else row[0])
+    cur = conn.execute(sql, params)
+    return int(cur.lastrowid)
+
+
 class DatabaseAdapter(ABC):
     backend_name: str
 
@@ -104,14 +195,16 @@ class PostgresDatabaseAdapter(DatabaseAdapter):
         if not (resolved.startswith("postgres://") or resolved.startswith("postgresql://")):
             raise ValueError("DATABASE_URL must use a postgres:// or postgresql:// scheme.")
         self._dsn = resolved
+        default_max = "2" if os.getenv("VERCEL") else str(max_size)
         self._min_size = max(1, int(os.getenv("CONTEXT_WAR_PG_POOL_MIN", str(min_size))))
-        self._max_size = max(self._min_size, int(os.getenv("CONTEXT_WAR_PG_POOL_MAX", str(max_size))))
+        self._max_size = max(self._min_size, int(os.getenv("CONTEXT_WAR_PG_POOL_MAX", default_max)))
         self._pool: Any = None
 
     def _ensure_pool(self) -> Any:
         if self._pool is not None:
             return self._pool
         try:
+            from psycopg.rows import dict_row
             from psycopg_pool import ConnectionPool
         except ImportError as exc:
             raise RuntimeError(
@@ -121,12 +214,14 @@ class PostgresDatabaseAdapter(DatabaseAdapter):
             conninfo=self._dsn,
             min_size=self._min_size,
             max_size=self._max_size,
+            kwargs={"row_factory": dict_row},
             open=True,
         )
         return self._pool
 
-    def connect(self) -> Any:
-        return self._ensure_pool().getconn()
+    def connect(self) -> _PostgresCompatConn:
+        pool = self._ensure_pool()
+        return _PostgresCompatConn(pool, pool.getconn())
 
     @contextmanager
     def transaction(self) -> Iterator[Any]:
@@ -140,11 +235,12 @@ class PostgresDatabaseAdapter(DatabaseAdapter):
                 raise
 
     def apply_migrations(self) -> list[int]:
-        """Explicitly apply pending versioned PostgreSQL migrations (never auto-run at import)."""
+        """Explicitly apply pending versioned PostgreSQL migrations under an advisory lock."""
         migrations = list_postgres_migrations()
         applied_now: list[int] = []
         with self.transaction() as conn:
             with conn.cursor() as cur:
+                cur.execute("SELECT pg_advisory_xact_lock(72839104)")
                 cur.execute(
                     """
                     CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -203,9 +299,32 @@ class PostgresDatabaseAdapter(DatabaseAdapter):
             self._pool = None
 
 
+_PG_ADAPTER_CACHE: dict[str, PostgresDatabaseAdapter] = {}
+
+
 def get_database_adapter() -> DatabaseAdapter:
     """Instantiate the configured DatabaseAdapter based on environment variables."""
     backend = get_db_backend()
     if backend == "postgres":
-        return PostgresDatabaseAdapter()
+        dsn = (os.getenv("DATABASE_URL") or "").strip()
+        cached = _PG_ADAPTER_CACHE.get(dsn)
+        if cached is not None:
+            return cached
+        adapter = PostgresDatabaseAdapter(dsn=dsn)
+        _PG_ADAPTER_CACHE[dsn] = adapter
+        return adapter
     return SQLiteDatabaseAdapter()
+
+
+def initialize_configured_database() -> None:
+    """Initialize SQLite (WAL + migrations) or PostgreSQL (advisory-locked migrations)."""
+    adapter = get_database_adapter()
+    if isinstance(adapter, PostgresDatabaseAdapter):
+        adapter.apply_migrations()
+    else:
+        sqlite_db.initialize_database()
+
+
+def db_connect() -> Any:
+    """Open a connection via the configured database backend (SQLite default, or PostgreSQL)."""
+    return get_database_adapter().connect()

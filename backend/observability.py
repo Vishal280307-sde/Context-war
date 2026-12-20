@@ -15,7 +15,8 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .db import DB_PATH, connect, get_db_path
+from .db import DB_PATH, get_db_path
+from .db_adapter import db_connect
 
 __all__ = ["DB_PATH"]
 
@@ -55,8 +56,8 @@ if not logger.handlers:
 logger.setLevel(getattr(logging, os.getenv("CONTEXT_WAR_LOG_LEVEL", "INFO").upper(), logging.INFO))
 
 
-def _get_conn() -> sqlite3.Connection:
-    return connect()
+def _get_conn() -> Any:
+    return db_connect()
 
 
 def new_request_id() -> str:

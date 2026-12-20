@@ -17,7 +17,8 @@ from .pipeline import run_full_pipeline
 from .resolver import resolve_authority
 from .schemas import ContextWarRequest, DocumentInput, ExtractionResult, FullAnalysisResponse
 
-from .db import DB_PATH, connect
+from .db import DB_PATH
+from .db_adapter import db_connect
 
 __all__ = ["DB_PATH"]
 
@@ -26,8 +27,8 @@ DECISION_ENGINE_VERSION = "1.1.0"
 POLICY_RESOLUTION_VERSION = "1.1.0"
 
 
-def _get_conn() -> sqlite3.Connection:
-    return connect()
+def _get_conn() -> Any:
+    return db_connect()
 
 
 def compute_document_hashes(documents: list[dict[str, Any]]) -> dict[str, str]:
