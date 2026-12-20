@@ -249,40 +249,44 @@ LATEST_SCHEMA_VERSION = MIGRATIONS[-1][0]
 
 
 def run_migrations(conn: sqlite3.Connection) -> int:
-    """Execute pending versioned migrations deterministically; reject unsupported future versions."""
-    conn.execute(
-        """
-        CREATE TABLE IF NOT EXISTS schema_migrations (
-            version INTEGER PRIMARY KEY,
-            name TEXT NOT NULL,
-            applied_at TEXT NOT NULL
+    """Execute pending versioned migrations deterministically under BEGIN IMMEDIATE lock."""
+    # Ensure schema_migrations table exists first, then serialize across processes via BEGIN IMMEDIATE.
+    conn.execute("COMMIT" if conn.in_transaction else "SELECT 1")
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+            )
+            """
         )
-        """
-    )
-    rows = conn.execute("SELECT version FROM schema_migrations ORDER BY version ASC").fetchall()
-    applied = {int(r[0]) for r in rows}
+        rows = conn.execute(
+            "SELECT version FROM schema_migrations ORDER BY version ASC"
+        ).fetchall()
+        applied = {int(r[0]) for r in rows}
 
-    if applied and max(applied) > LATEST_SCHEMA_VERSION:
-        raise RuntimeError(
-            f"Unsupported database schema version {max(applied)} "
-            f"(maximum supported by this build is {LATEST_SCHEMA_VERSION})."
-        )
+        if applied and max(applied) > LATEST_SCHEMA_VERSION:
+            raise RuntimeError(
+                f"Unsupported database schema version {max(applied)} "
+                f"(maximum supported by this build is {LATEST_SCHEMA_VERSION})."
+            )
 
-    for version, name, fn in MIGRATIONS:
-        if version in applied:
-            continue
-        now = datetime.now(timezone.utc).isoformat()
-        try:
-            conn.execute("BEGIN")
+        for version, name, fn in MIGRATIONS:
+            if version in applied:
+                continue
+            now = datetime.now(timezone.utc).isoformat()
             fn(conn)
             conn.execute(
                 "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
                 (version, name, now),
             )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
 
     return LATEST_SCHEMA_VERSION
 
