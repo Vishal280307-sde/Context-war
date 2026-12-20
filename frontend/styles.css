@@ -1,51 +1,63 @@
 :root {
-  /* Noon-Inspired Obsidian & Warm Bronze System */
-  --bg: #050507;
-  --surface: #0c0b0a;
-  --surface-elevated: #12100e;
-  --surface-hover: #191613;
+  /* Context War Unified Matte Dark Navy & Champagne Gold Design System */
+  --bg: #080B12;
+  --surface: #0D111A;
+  --surface-elevated: #131826;
+  --surface-hover: #192030;
 
-  --border: rgba(232, 168, 73, 0.24);
-  --border-strong: rgba(232, 168, 73, 0.44);
-  --border-input: rgba(255, 255, 255, 0.18);
+  --border: rgba(255, 255, 255, 0.08);
+  --border-accent: rgba(232, 168, 73, 0.36);
+  --border-strong: rgba(232, 168, 73, 0.36);
+  --border-input: rgba(255, 255, 255, 0.16);
 
   /* Text Hierarchy */
-  --text: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  --text: #F4F4F5;
+  --text-secondary: #A1A1AA;
+  --text-muted: #71717A;
 
-  /* Noon Gold & Orange Accent */
-  --gold: #e8a849;
-  --gold-bright: #f5b942;
-  --orange: #e88d34;
-  --orange-hover: #d97706;
-  --orange-subtle: rgba(232, 168, 73, 0.12);
+  /* Brand: Champagne Gold */
+  --gold: #E8A849;
+  --gold-bright: #F5B942;
+  --gold-subtle: rgba(232, 168, 73, 0.10);
+  --orange: #E8A849;
+  --orange-hover: #D99732;
+  --orange-subtle: rgba(232, 168, 73, 0.10);
 
-  /* Muted Semantic Indicators */
-  --emerald: #10b981;
-  --emerald-bg: rgba(16, 185, 129, 0.1);
-  --emerald-border: rgba(16, 185, 129, 0.5);
+  /* Semantic States */
+  --emerald: #10B981;
+  --emerald-bg: rgba(16, 185, 129, 0.10);
+  --emerald-border: rgba(16, 185, 129, 0.45);
 
-  --coral: #ef4444;
-  --coral-bg: rgba(239, 68, 68, 0.1);
-  --coral-border: rgba(239, 68, 68, 0.5);
+  --coral: #EF4444;
+  --coral-bg: rgba(239, 68, 68, 0.10);
+  --coral-border: rgba(239, 68, 68, 0.45);
 
-  --amber: #f59e0b;
-  --amber-bg: rgba(245, 158, 11, 0.1);
-  --amber-border: rgba(245, 158, 11, 0.5);
+  --amber: #F59E0B;
+  --amber-bg: rgba(245, 158, 11, 0.10);
+  --amber-border: rgba(245, 158, 11, 0.45);
 
-  --neutral-bg: rgba(107, 114, 128, 0.12);
+  --neutral-bg: rgba(113, 113, 122, 0.14);
 
   /* Typography Tokens */
   --font-display: 'Space Grotesk', 'Inter', system-ui, -apple-system, sans-serif;
   --font-body: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-  /* Geometry & Motion */
-  --radius: 8px;
+  /* Spacing Scale (4px foundation) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* Geometry, Elevation & Motion */
+  --radius: 10px;
   --radius-sm: 6px;
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.6);
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
-  --dur-fast: 140ms;
+  --dur-fast: 150ms;
   --dur-med: 220ms;
 }
 
@@ -55,13 +67,23 @@ html, body {
   margin: 0;
   padding: 0;
   font-family: var(--font-body);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 400;
   background: var(--bg);
   color: var(--text);
   overflow-x: hidden;
-  line-height: 1.6;
+  line-height: 1.55;
   -webkit-font-smoothing: antialiased;
+}
+
+button:focus-visible,
+a:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--gold);
+  outline-offset: 2px;
 }
 
 h1, h2, h3, h4, .brand-name {
@@ -144,8 +166,8 @@ code, pre, .mono {
   left: 0;
   bottom: 0;
   width: 230px;
-  background: #0b0d11;
-  border-right: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--surface);
+  border-right: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   z-index: 60;
@@ -160,7 +182,7 @@ code, pre, .mono {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  border-bottom: 1px solid var(--border);
 }
 
 .sidebar-collapse-btn {
@@ -206,8 +228,8 @@ code, pre, .mono {
 .sidebar-footer {
   flex-shrink: 0;
   padding: 10px;
-  border-top: 1px solid rgba(255, 255, 255, 0.07);
-  background: #0b0d11;
+  border-top: 1px solid var(--border);
+  background: var(--surface);
 }
 
 .left-sidebar .nav-item {
@@ -222,13 +244,13 @@ code, pre, .mono {
   color: var(--text-secondary);
   padding: 0 12px;
   height: 44px;
-  border-radius: 8px;
+  border-radius: var(--radius-sm);
   font-family: var(--font-body);
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
   cursor: pointer;
-  transition: color 150ms ease, background 150ms ease;
+  transition: color var(--dur-fast) ease, background var(--dur-fast) ease;
 }
 
 .left-sidebar .nav-icon {
@@ -350,18 +372,18 @@ code, pre, .mono {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  padding: 0 15px;
-  height: 40px;
+  padding: 0 14px;
+  height: 38px;
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
   font-family: var(--font-body);
-  font-size: 14px;
-  font-weight: 700;
+  font-size: 13px;
+  font-weight: 600;
   white-space: nowrap;
   cursor: pointer;
   transition: background var(--dur-fast) ease, border-color var(--dur-fast) ease, color var(--dur-fast) ease;
 }
-.btn:focus-visible { outline: 2px solid var(--orange); outline-offset: 2px; }
+.btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .btn-sm { height: 32px; padding: 0 12px; font-size: 12.5px; }
 .btn-full { width: 100%; }
@@ -431,7 +453,7 @@ code, pre, .mono {
 .page-title {
   margin: 0;
   font-family: var(--font-display);
-  font-size: clamp(26px, 3vw, 34px);
+  font-size: 26px;
   font-weight: 700;
   letter-spacing: -0.025em;
   line-height: 1.2;
@@ -1095,7 +1117,7 @@ code, pre, .mono {
 .card-header h3 {
   margin: 0;
   font-family: var(--font-display);
-  font-size: 20px;
+  font-size: 17px;
   font-weight: 600;
   letter-spacing: -0.015em;
   color: var(--text);
@@ -1103,14 +1125,14 @@ code, pre, .mono {
 .section-subhead {
   margin: 0 0 10px;
   font-family: var(--font-display);
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   color: var(--text);
 }
 
 .stat-label {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -1119,7 +1141,7 @@ code, pre, .mono {
 
 .stat-value {
   font-family: var(--font-mono);
-  font-size: 30px;
+  font-size: 28px;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.1;
@@ -1147,7 +1169,7 @@ code, pre, .mono {
 }
 .data-table th {
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
   text-transform: uppercase;
   letter-spacing: 0.06em;
@@ -1206,10 +1228,10 @@ input[type="text"]:focus, input[type="password"]:focus, input[type="search"]:foc
 }
 .doc-item-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; }
 .doc-id-tag {
-  font-family: 'JetBrains Mono', monospace;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
-  font-size: 11px;
+  font-size: 12px;
   background: var(--bg);
   color: var(--text);
   border: 1px solid var(--border-strong);
@@ -1855,11 +1877,11 @@ input[type="text"]:focus, input[type="password"]:focus, input[type="search"]:foc
   max-height: 360px;
   overflow-y: auto;
   z-index: 75;
-  background: #0e1015;
-  border: 1.5px solid rgba(232, 168, 73, 0.58);
-  border-radius: 10px;
+  background: var(--surface);
+  border: 1.5px solid var(--border-accent);
+  border-radius: var(--radius);
   padding: 6px;
-  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.72);
+  box-shadow: var(--shadow-float);
   display: flex;
   flex-direction: column;
   gap: 2px;
