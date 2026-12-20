@@ -1,0 +1,29 @@
+# Git & metadata
+.git
+.gitignore
+.github
+
+# Secrets & local environment
+.env
+.env.*
+!.env.production.example
+
+# Persistent runtime data & backups (must be mounted via volume, never baked into image)
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+backups/
+
+# Tests, caches & development artifacts
+tests/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+docs/production/
+*.log
+.DS_Store
+Thumbs.db

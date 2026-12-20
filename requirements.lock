@@ -1,0 +1,14 @@
+# Exact pinned core production dependencies captured from verified test environment (Step 6.4).
+# NOTE: Verify wheel compatibility on target Linux Python 3.12 container before first deploy.
+fastapi==0.168.3
+httpx==0.29.0
+numpy==2.5.5
+onnxruntime==1.32.0
+opencv-python==5.1.0.95
+pillow==13.0.0
+pydantic==2.14.4
+pymupdf==2.3
+python-docx==1.2.0
+rapidocr-onnxruntime==1.2.3
+starlette==1.11.0
+uvicorn==0.58.0

@@ -202,7 +202,37 @@ async def rate_limit_and_safe_errors(request: Request, call_next: Any) -> Any:
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    """Lightweight liveness probe (no DB/OCR/LLM calls)."""
     return {"status": "ok", "service": "context-war"}
+
+
+@app.get("/ready")
+def ready() -> JSONResponse:
+    """Lightweight readiness probe checking SQLite accessibility, storage writability & fatal config."""
+    import tempfile
+
+    from .db import get_db_diagnostics, get_db_path
+
+    db_diag = get_db_diagnostics(deep_integrity=False)
+    fatal_cfg = validate_production_startup_fatal() if should_enforce_strict_startup() else []
+
+    storage_writable = False
+    try:
+        data_dir = get_db_path().parent
+        data_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=str(data_dir), prefix=".ready_", delete=True):
+            storage_writable = True
+    except OSError:
+        storage_writable = False
+
+    is_ready = bool(db_diag.get("accessible")) and storage_writable and not fatal_cfg
+    payload = {
+        "status": "ready" if is_ready else "not_ready",
+        "database_accessible": bool(db_diag.get("accessible")),
+        "storage_writable": storage_writable,
+        "config_valid": not fatal_cfg,
+    }
+    return JSONResponse(status_code=200 if is_ready else 503, content=payload)
 
 
 @app.post("/api/context-war", response_model=ContextWarResponse)

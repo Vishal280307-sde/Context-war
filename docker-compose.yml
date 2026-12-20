@@ -1,0 +1,29 @@
+services:
+  context-war:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: context-war
+    restart: unless-stopped
+    env_file:
+      - .env.production
+    environment:
+      CONTEXT_WAR_ENV: production
+      CONTEXT_WAR_STRICT_STARTUP: "true"
+      CONTEXT_WAR_DB_PATH: /app/data/context_war.db
+      CONTEXT_WAR_BACKUP_DIR: /app/data/backups
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - context_war_data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/ready"]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    stop_grace_period: 20s
+
+volumes:
+  context_war_data:
+    driver: local

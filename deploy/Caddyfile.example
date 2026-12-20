@@ -1,0 +1,26 @@
+# Example Caddy reverse-proxy configuration for Context War (HTTPS + HSTS + body limits)
+# Replace your-domain.example.edu with your actual production domain before deployment.
+# Caddy automatically provisions and renews TLS certificates via Let's Encrypt.
+
+your-domain.example.edu {
+    encode gzip zstd
+
+    # Match the application's 10 MB upload limit plus JSON/base64 overhead
+    request_body {
+        max_size 16MB
+    }
+
+    reverse_proxy context-war:8000 {
+        header_up X-Forwarded-Proto {scheme}
+        header_up X-Real-IP {remote_host}
+        transport http {
+            dial_timeout 10s
+            response_header_timeout 60s
+        }
+    }
+
+    log {
+        output stdout
+        format json
+    }
+}
