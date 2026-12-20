@@ -6,7 +6,10 @@ import hashlib
 import io
 import os
 import re
+import threading
+import time
 import zipfile
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Literal, Optional
 
@@ -18,6 +21,18 @@ from .ocr_engine import OCRProvider, get_ocr_provider
 
 MAX_PDF_PAGES = int(os.getenv("CONTEXT_WAR_MAX_PDF_PAGES", "50"))
 MAX_DOCX_UNCOMPRESSED_BYTES = 50 * 1024 * 1024  # Zip-bomb guard (50 MB)
+MAX_INGESTION_CACHE_ENTRIES = int(os.getenv("CONTEXT_WAR_INGESTION_CACHE_MAX", "128"))
+INGESTION_CACHE_TTL_S = int(os.getenv("CONTEXT_WAR_INGESTION_CACHE_TTL_S", "1800"))
+MAX_CONCURRENT_INGESTIONS = int(os.getenv("CONTEXT_WAR_MAX_CONCURRENT_INGESTIONS", "4"))
+
+_INGESTION_SEMAPHORE = threading.BoundedSemaphore(max(1, MAX_CONCURRENT_INGESTIONS))
+
+try:
+    from PIL import Image as _PILImage
+
+    _PILImage.MAX_IMAGE_PIXELS = int(os.getenv("CONTEXT_WAR_MAX_IMAGE_PIXELS", "40000000"))
+except Exception:
+    pass
 
 DOCUMENT_CATEGORIES = [
     "Academic Transcripts",
@@ -122,7 +137,43 @@ class IngestedDocumentResult(BaseModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 
-_INGESTION_CACHE: dict[str, IngestedDocumentResult] = {}
+_CACHE_LOCK = threading.Lock()
+_INGESTION_CACHE: OrderedDict[str, tuple[float, IngestedDocumentResult]] = OrderedDict()
+
+
+def _cache_get(key: str) -> Optional[IngestedDocumentResult]:
+    now = time.time()
+    with _CACHE_LOCK:
+        entry = _INGESTION_CACHE.get(key)
+        if not entry:
+            return None
+        ts, value = entry
+        if now - ts > INGESTION_CACHE_TTL_S:
+            _INGESTION_CACHE.pop(key, None)
+            return None
+        _INGESTION_CACHE.move_to_end(key)
+        return value
+
+
+def _cache_set(key: str, value: IngestedDocumentResult) -> None:
+    if MAX_INGESTION_CACHE_ENTRIES <= 0:
+        return
+    now = time.time()
+    with _CACHE_LOCK:
+        _INGESTION_CACHE[key] = (now, value)
+        _INGESTION_CACHE.move_to_end(key)
+        while len(_INGESTION_CACHE) > MAX_INGESTION_CACHE_ENTRIES:
+            _INGESTION_CACHE.popitem(last=False)
+
+
+def get_ingestion_cache_stats() -> dict[str, int]:
+    """Return safe internal cache diagnostics without exposing document contents."""
+    with _CACHE_LOCK:
+        return {
+            "entries": len(_INGESTION_CACHE),
+            "max_entries": MAX_INGESTION_CACHE_ENTRIES,
+            "ttl_seconds": INGESTION_CACHE_TTL_S,
+        }
 
 
 def validate_file_signature(raw_bytes: bytes, filename: str) -> tuple[bool, str]:
@@ -628,8 +679,10 @@ def ingest_document_bytes(
     """Ingest PDF, DOCX, PNG, JPG, or DOC bytes into validated structured evidence."""
     content_hash = hashlib.sha256(raw_bytes).hexdigest()
     cache_key = f"{content_hash}:{doc_id}:{filename}"
-    if use_cache and cache_key in _INGESTION_CACHE:
-        return _INGESTION_CACHE[cache_key]
+    if use_cache:
+        cached = _cache_get(cache_key)
+        if cached is not None:
+            return cached
 
     ok, sig_or_err = validate_file_signature(raw_bytes, filename)
     if not ok:
@@ -743,6 +796,6 @@ def ingest_document_bytes(
         errors=errors,
         metadata=meta,
     )
-    if use_cache:
-        _INGESTION_CACHE[cache_key] = result
+    if use_cache and result.extraction_status not in {"failed", "timeout"}:
+        _cache_set(cache_key, result)
     return result

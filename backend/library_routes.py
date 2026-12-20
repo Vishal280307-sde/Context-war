@@ -96,7 +96,10 @@ class WorkspaceIngestRequest(BaseModel):
 
 
 @library_router.post("/workspace/ingest")
-def api_workspace_ingest_file(req: WorkspaceIngestRequest) -> dict[str, Any]:
+def api_workspace_ingest_file(
+    req: WorkspaceIngestRequest,
+    user: dict[str, Any] = Depends(require_authenticated_user),
+) -> dict[str, Any]:
     """Ingest a PDF, DOCX, PNG, or JPG file directly into a Workspace record using shared ingestion."""
     b64 = req.content_base64.strip()
     if "," in b64 and b64.startswith("data:"):

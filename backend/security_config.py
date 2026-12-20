@@ -75,13 +75,74 @@ def validate_password_strength(password: str) -> str:
     return password
 
 
+def validate_production_startup_fatal() -> list[str]:
+    """Return mandatory security errors that must block production startup (never echoes secret values)."""
+    if not is_production():
+        return []
+    errors: list[str] = []
+    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_AUDIT_TOKEN")):
+        errors.append("CONTEXT_WAR_AUDIT_TOKEN is missing, too short, or uses a placeholder value.")
+    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_ADMIN_TOKEN")):
+        errors.append("CONTEXT_WAR_ADMIN_TOKEN is missing, too short, or uses a placeholder value.")
+    if os.getenv("CONTEXT_WAR_EXPOSE_DEV_TOKENS", "false").strip().lower() == "true":
+        errors.append("CONTEXT_WAR_EXPOSE_DEV_TOKENS must not be enabled in production.")
+    raw_origins = (os.getenv("CONTEXT_WAR_ALLOWED_ORIGINS") or "").strip()
+    if raw_origins:
+        for item in raw_origins.split(","):
+            origin = item.strip()
+            if not origin:
+                continue
+            if origin == "*":
+                errors.append("CONTEXT_WAR_ALLOWED_ORIGINS must not contain wildcard '*'.")
+            elif not (origin.startswith("http://") or origin.startswith("https://")):
+                errors.append("CONTEXT_WAR_ALLOWED_ORIGINS contains an invalid origin scheme.")
+    return errors
+
+
+def should_enforce_strict_startup() -> bool:
+    """Enforce fatal startup validation in production unless explicitly disabled for tests."""
+    if not is_production():
+        return False
+    return os.getenv("CONTEXT_WAR_STRICT_STARTUP", "true").strip().lower() == "true"
+
+
 def validate_production_security_config() -> list[str]:
-    """Return list of missing critical production security settings."""
+    """Return non-fatal operational warnings in production (no secret values)."""
     if not is_production():
         return []
     warnings: list[str] = []
-    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_AUDIT_TOKEN")):
-        warnings.append("CONTEXT_WAR_AUDIT_TOKEN is missing or unsafe; audit endpoints will fail closed.")
-    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_ADMIN_TOKEN")):
-        warnings.append("CONTEXT_WAR_ADMIN_TOKEN is missing or unsafe; admin org verification will fail closed.")
+    if not get_allowed_cors_origins():
+        warnings.append("CONTEXT_WAR_ALLOWED_ORIGINS is empty in production; cross-origin browser requests are disabled.")
+    if not (os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")):
+        warnings.append("No LLM API key configured; extraction will use deterministic NLP fallback.")
+    if not (os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM")):
+        warnings.append("SMTP is not configured; email verification and password reset delivery are unavailable.")
     return warnings
+
+
+def should_enable_hsts() -> bool:
+    """Emit HSTS only in production when HTTPS is explicitly guaranteed by deployment config."""
+    if not is_production():
+        return False
+    return os.getenv("CONTEXT_WAR_ENABLE_HSTS", "false").strip().lower() == "true"
+
+
+def get_allowed_cors_origins() -> list[str]:
+    """Parse comma-separated CONTEXT_WAR_ALLOWED_ORIGINS safely.
+
+    In development, defaults to local localhost origins.
+    In production, never silently falls back to wildcard '*'.
+    """
+    raw = (os.getenv("CONTEXT_WAR_ALLOWED_ORIGINS") or "").strip()
+    if raw:
+        origins: list[str] = []
+        for item in raw.split(","):
+            origin = item.strip().rstrip("/")
+            if not origin or origin == "*":
+                continue
+            if origin.startswith("http://") or origin.startswith("https://"):
+                origins.append(origin)
+        return origins
+    if is_development():
+        return ["http://127.0.0.1:8000", "http://localhost:8000"]
+    return []

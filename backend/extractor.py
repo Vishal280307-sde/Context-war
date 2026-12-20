@@ -1073,6 +1073,15 @@ def _call_gemini_extract(
         return json.loads(raw_content)
 
 
+def _safe_op_counter(name: str) -> None:
+    try:
+        from .observability import record_op_counter
+
+        record_op_counter(name)
+    except Exception:
+        pass
+
+
 def _try_llm_extract(request: ContextWarRequest) -> Optional[ExtractionResult]:
     """Use configured Gemini or OpenAI provider for structured extraction with strict validation."""
     pref = os.getenv("CONTEXT_WAR_LLM_PROVIDER", "auto").strip().lower()
@@ -1124,20 +1133,25 @@ def _try_llm_extract(request: ContextWarRequest) -> Optional[ExtractionResult]:
         parsed.setdefault("question", request.question)
         validated = ExtractionResult.model_validate(parsed)
         _LAST_LLM_DIAGNOSTICS.update({"configured_provider": selected, "last_status": "success", "last_error": None})
+        _safe_op_counter("llm_success")
         return validated
     except httpx.TimeoutException:
         _LAST_LLM_DIAGNOSTICS.update({"configured_provider": selected, "last_status": "timeout", "last_error": f"{selected} request timed out"})
+        _safe_op_counter("llm_error")
         return None
     except httpx.HTTPStatusError as exc:
         status_code = exc.response.status_code if exc.response is not None else 0
         kind = "rate_limited" if status_code == 429 else f"http_{status_code}"
         _LAST_LLM_DIAGNOSTICS.update({"configured_provider": selected, "last_status": kind, "last_error": f"{selected} returned HTTP {status_code}"})
+        _safe_op_counter("llm_error")
         return None
     except (json.JSONDecodeError, KeyError, IndexError, ValueError) as exc:
         _LAST_LLM_DIAGNOSTICS.update({"configured_provider": selected, "last_status": "invalid_output", "last_error": str(exc)[:180]})
+        _safe_op_counter("llm_error")
         return None
     except Exception as exc:
         _LAST_LLM_DIAGNOSTICS.update({"configured_provider": selected, "last_status": "error", "last_error": str(exc)[:180]})
+        _safe_op_counter("llm_error")
         return None
 
 
@@ -1147,4 +1161,5 @@ def extract_case(request: ContextWarRequest, use_llm: bool = True) -> Extraction
         llm_result = _try_llm_extract(request)
         if llm_result is not None:
             return llm_result
+    _safe_op_counter("llm_fallback")
     return _deterministic_extract(request)

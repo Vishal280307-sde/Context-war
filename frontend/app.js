@@ -135,7 +135,10 @@ function switchView(viewName) {
   if (viewName === "dashboard") loadDashboard();
   if (viewName === "library") loadLibraryView();
   if (viewName === "demo" && !state.demoData) initDemo();
-  if (viewName === "scorer") loadObservabilityMetrics();
+  if (viewName === "scorer") {
+    loadObservabilityMetrics();
+    loadBenchmarkReport();
+  }
   if (viewName === "account") renderAccountPortal();
 }
 
@@ -158,18 +161,100 @@ function openPanel(id) {
 }
 
 // --- Dashboard ---
+function formatCaseTimestamp(value) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value).slice(0, 16);
+  return d.toLocaleString(undefined, {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function renderDecisionDistribution(stats) {
+  const svg = document.getElementById("decision-dist-svg");
+  const totalEl = document.getElementById("decision-dist-total");
+  const legendEl = document.getElementById("decision-dist-legend");
+  if (!svg || !totalEl || !legendEl) return;
+
+  const eligible = Number(stats.eligible || 0);
+  const ineligible = Number(stats.ineligible || 0);
+  const insufficient = Number(stats.insufficient_info || 0);
+  const sum = eligible + ineligible + insufficient;
+  const total = Number(stats.total ?? sum);
+  totalEl.textContent = total;
+
+  const r = 64;
+  const circumference = 2 * Math.PI * r;
+  const segments = [
+    { key: "eligible", label: "Eligible", count: eligible, color: "#10B981", dotClass: "dot-eligible" },
+    { key: "ineligible", label: "Ineligible", count: ineligible, color: "#EF4444", dotClass: "dot-ineligible" },
+    { key: "insufficient_info", label: "Insufficient Info", count: insufficient, color: "#F59E0B", dotClass: "dot-insufficient" },
+  ];
+
+  const baseCircle = `<circle cx="90" cy="90" r="${r}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="18"></circle>`;
+  if (sum <= 0) {
+    svg.innerHTML = baseCircle;
+    legendEl.innerHTML = `<p class="help-text">No cases analyzed yet. Distribution will appear once decisions are recorded.</p>`;
+    return;
+  }
+
+  let offset = 0;
+  const arcs = segments
+    .filter((s) => s.count > 0)
+    .map((s) => {
+      const frac = s.count / sum;
+      const dash = frac * circumference;
+      const pct = (frac * 100).toFixed(1);
+      const circle = `<circle cx="90" cy="90" r="${r}" fill="none" stroke="${s.color}" stroke-width="18" stroke-dasharray="${dash.toFixed(2)} ${circumference.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" stroke-linecap="butt" transform="rotate(-90 90 90)"><title>${escapeHtml(s.label)}: ${s.count} (${pct}%)</title></circle>`;
+      offset += dash;
+      return circle;
+    })
+    .join("");
+  svg.innerHTML = baseCircle + arcs;
+
+  legendEl.innerHTML = segments
+    .map((s) => {
+      const pct = sum > 0 ? `${((s.count / sum) * 100).toFixed(1)}%` : "—";
+      return `<div class="dist-legend-row">
+        <span class="dist-legend-label"><span class="status-dot ${s.dotClass}"></span>${escapeHtml(s.label)}</span>
+        <span class="dist-legend-meta mono"><strong>${s.count}</strong> <span>${pct}</span></span>
+      </div>`;
+    })
+    .join("");
+}
+
 async function loadDashboard() {
   try {
     const res = await fetch("/api/cases");
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    document.getElementById("stat-total").textContent = data.stats.total;
-    document.getElementById("stat-eligible").textContent = data.stats.eligible;
-    document.getElementById("stat-ineligible").textContent = data.stats.ineligible;
-    document.getElementById("stat-insufficient").textContent = data.stats.insufficient_info;
+    const s = data.stats || {};
+    const total = Number(s.total || 0);
+    const eligible = Number(s.eligible || 0);
+    const ineligible = Number(s.ineligible || 0);
+    const insufficient = Number(s.insufficient_info || 0);
+
+    document.getElementById("stat-total").textContent = total;
+    document.getElementById("stat-eligible").textContent = eligible;
+    document.getElementById("stat-ineligible").textContent = ineligible;
+    document.getElementById("stat-insufficient").textContent = insufficient;
+
+    const pctText = (val) => (total > 0 ? `${((val / total) * 100).toFixed(1)}% of total` : "—");
+    const eligPctEl = document.getElementById("stat-eligible-pct");
+    const ineligPctEl = document.getElementById("stat-ineligible-pct");
+    const insuffPctEl = document.getElementById("stat-insufficient-pct");
+    if (eligPctEl) eligPctEl.textContent = pctText(eligible);
+    if (ineligPctEl) ineligPctEl.textContent = pctText(ineligible);
+    if (insuffPctEl) insuffPctEl.textContent = pctText(insufficient);
+
+    renderDecisionDistribution({ total, eligible, ineligible, insufficient_info: insufficient });
 
     const tbody = document.getElementById("recent-cases-body");
-    if (!data.recent_cases.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty-cell">No cases analyzed yet. Click "Analyze New Case" or load a sample scenario.</td></tr>`;
+    if (!data.recent_cases || !data.recent_cases.length) {
+      tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">No cases analyzed yet. Click "Analyze New Case" or load a sample scenario.</td></tr>`;
       return;
     }
     tbody.innerHTML = data.recent_cases
@@ -179,8 +264,9 @@ async function loadDashboard() {
         <td class="mono"><strong>${escapeHtml(c.case_id)}</strong></td>
         <td title="${escapeHtml(c.question)}">${escapeHtml(c.question)}</td>
         <td><span class="badge badge-${c.decision}"><span class="status-dot dot-${c.decision === "eligible" ? "eligible" : c.decision === "ineligible" ? "ineligible" : "insufficient"}"></span>${c.decision.toUpperCase()}</span></td>
-        <td class="mono">${c.evidence.map((e) => `<span>${escapeHtml(e)}</span>`).join(", ")}</td>
-        <td class="mono">${c.doc_count}</td>
+        <td class="mono">${(c.evidence || []).map((e) => `<span class="ev-chip">${escapeHtml(e)}</span>`).join(" ") || "—"}</td>
+        <td class="mono">${c.doc_count ?? "—"}</td>
+        <td class="mono text-muted-cell" title="${escapeHtml(c.created_at || "")}">${escapeHtml(formatCaseTimestamp(c.created_at))}</td>
         <td><button class="btn btn-ghost btn-inspect" onclick="loadSavedCase(${c.id})">Inspect</button></td>
       </tr>`
       )
@@ -204,31 +290,129 @@ window.loadSavedCase = async function (recordId) {
 };
 
 // --- Case Workspace ---
+function ensureDocMetaMap() {
+  if (!state.docMeta) state.docMeta = {};
+  return state.docMeta;
+}
+
+function setWorkspaceUploadStatus(message, tone = "info") {
+  const statusEl = document.getElementById("workspace-upload-status");
+  if (!statusEl) return;
+  if (!message) {
+    statusEl.className = "ws-upload-status hidden";
+    statusEl.textContent = "";
+    return;
+  }
+  statusEl.className = `ws-upload-status is-${tone}`;
+  statusEl.textContent = message;
+}
+
 function renderDocList() {
+  const metaMap = ensureDocMetaMap();
+  const docs = state.documents || [];
+  const total = docs.length;
+  const maxDocs = 30;
+
   const counter = document.getElementById("doc-counter");
-  counter.textContent = `${state.documents.length} / 30 Documents`;
-  counter.className = `badge ${state.documents.length > 30 ? "badge-ineligible" : "badge-neutral"}`;
+  if (counter) {
+    counter.textContent = `${total} / ${maxDocs} Documents`;
+    counter.className = `status-pill mono ${total > maxDocs ? "status-ineligible" : "status-neutral"}`;
+  }
+
+  let extractedCount = 0;
+  let reviewCount = 0;
+  let failedCount = 0;
+  docs.forEach((doc) => {
+    const m = metaMap[doc.id];
+    if (!m) return;
+    if (m.extraction_status === "success") extractedCount += 1;
+    else if (m.extraction_status === "needs_review" || m.extraction_status === "partial") reviewCount += 1;
+    else if (m.extraction_status === "failed") failedCount += 1;
+  });
+
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setTxt("ws-pkt-total", `${total} / ${maxDocs}`);
+  setTxt("ws-pkt-extracted", extractedCount);
+  setTxt("ws-pkt-review", reviewCount);
+  setTxt("ws-pkt-failed", failedCount);
+
+  const capFill = document.getElementById("ws-capacity-fill");
+  if (capFill) {
+    const pct = Math.min(100, (total / maxDocs) * 100);
+    capFill.style.width = `${pct.toFixed(1)}%`;
+    capFill.classList.toggle("is-over", total > maxDocs);
+  }
+
+  const readinessEl = document.getElementById("ws-analyze-readiness");
+  if (readinessEl) {
+    if (total === 0) {
+      readinessEl.textContent = "Add documents to begin analysis.";
+    } else if (total > maxDocs) {
+      readinessEl.textContent = `Packet exceeds limit (${total}/${maxDocs}). Remove ${total - maxDocs} record(s).`;
+    } else if (failedCount > 0) {
+      readinessEl.textContent = `${failedCount} failed record(s) — review before analyzing.`;
+    } else if (reviewCount > 0) {
+      readinessEl.textContent = `${reviewCount} record(s) flagged for review.`;
+    } else {
+      readinessEl.textContent = `Ready to analyze ${total} record${total === 1 ? "" : "s"}.`;
+    }
+  }
 
   const container = document.getElementById("doc-list-preview");
-  if (!state.documents.length) {
-    container.innerHTML = `<p class="help-text">No documents added yet. Add individual records or paste bulk text.</p>`;
+  if (!container) return;
+  if (!total) {
+    container.innerHTML = `<div class="ws-empty-packet">
+      <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="var(--gold)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+      <strong>Packet is empty</strong>
+      <p class="help-text">Upload a PDF, DOCX, PNG, JPG, JSON, or TXT file, add an individual record, or attach from your Document Library.</p>
+    </div>`;
     return;
   }
 
-  container.innerHTML = state.documents
-    .map(
-      (doc, idx) => `
+  container.innerHTML = docs
+    .map((doc, idx) => {
+      const m = metaMap[doc.id] || null;
+      let statusBadge = `<span class="status-pill status-neutral">Manual</span>`;
+      if (m && m.extraction_status) {
+        if (m.extraction_status === "success") statusBadge = `<span class="status-pill status-eligible">Extracted</span>`;
+        else if (m.extraction_status === "needs_review" || m.extraction_status === "partial") statusBadge = `<span class="status-pill status-insufficient">Needs Review</span>`;
+        else if (m.extraction_status === "failed") statusBadge = `<span class="status-pill status-ineligible">Failed</span>`;
+        else statusBadge = `<span class="status-pill status-neutral">${escapeHtml(m.extraction_status)}</span>`;
+      }
+      const metaChips = [];
+      if (m && m.file_type) metaChips.push(`<span class="ws-fmt-chip mono">${escapeHtml(m.file_type)}</span>`);
+      if (m && m.filename) metaChips.push(`<span class="help-text mono" title="${escapeHtml(m.filename)}">${escapeHtml(m.filename)}</span>`);
+      if (m && m.extraction_method) metaChips.push(`<span class="ws-fmt-chip mono">${escapeHtml(m.extraction_method)}</span>`);
+      if (m && m.ocr_confidence !== null && m.ocr_confidence !== undefined) {
+        metaChips.push(`<span class="ws-fmt-chip mono">OCR ${(m.ocr_confidence * 100).toFixed(0)}%</span>`);
+      }
+      if (m && m.page_count) {
+        metaChips.push(`<span class="ws-fmt-chip mono">${m.page_count}p</span>`);
+      }
+      const reviewNote =
+        m && Array.isArray(m.review_reasons) && m.review_reasons.length
+          ? `<div class="ws-doc-warning">${m.review_reasons.map((r) => escapeHtml(r)).join(" • ")}</div>`
+          : "";
+      return `
     <div class="doc-item">
       <div class="doc-item-head">
-        <span class="doc-id-tag">${escapeHtml(doc.id)}</span>
+        <div class="doc-item-id-group">
+          <span class="doc-id-tag">${escapeHtml(doc.id)}</span>
+          ${statusBadge}
+        </div>
         <div class="doc-item-actions">
-          <button class="btn btn-sm btn-secondary" onclick="editDoc(${idx})">Edit</button>
+          <button class="btn btn-sm btn-ghost" onclick="editDoc(${idx})">Edit</button>
           <button class="btn btn-sm btn-danger-outline" onclick="removeDoc(${idx})">Remove</button>
         </div>
       </div>
+      ${metaChips.length ? `<div class="doc-item-meta">${metaChips.join("")}</div>` : ""}
       <div class="doc-item-text">${escapeHtml(doc.text)}</div>
-    </div>`
-    )
+      ${reviewNote}
+    </div>`;
+    })
     .join("");
 }
 
@@ -242,6 +426,8 @@ window.editDoc = function (idx) {
 };
 
 window.removeDoc = function (idx) {
+  const doc = state.documents[idx];
+  if (doc && state.docMeta) delete state.docMeta[doc.id];
   state.documents.splice(idx, 1);
   renderDocList();
 };
@@ -399,6 +585,39 @@ function renderAnalysis() {
   const pvStatus = a.proof_validation && a.proof_validation.status ? `Proof validation: ${a.proof_validation.status}. ` : "";
   document.getElementById("result-opt-note").textContent = pvStatus + a.optimization_note;
 
+  // Populate verdict metadata chips
+  const caseChip = document.getElementById("result-case-chip");
+  if (caseChip) caseChip.textContent = a.case_id || document.getElementById("input-case-id")?.value || "CASE";
+  const verifyChip = document.getElementById("result-verify-chip");
+  if (verifyChip) {
+    const vStatus = a.verification_status || (isValidationFailed ? "failed" : "verified");
+    verifyChip.className = `status-pill ${vStatus === "failed" ? "status-ineligible" : "status-eligible"}`;
+    verifyChip.textContent = vStatus === "failed" ? "UNVERIFIED" : "VERIFIED PROOF";
+  }
+  const evCountChip = document.getElementById("result-ev-count-chip");
+  if (evCountChip) evCountChip.textContent = `${a.evidence.length} / 5 Evidence`;
+
+  // Populate Verdict Breakdown Strip from real backend fields
+  const clauses = a.evaluation.clause_evaluations || [];
+  const tCount = clauses.filter((c) => c.result === "TRUE").length;
+  const fCount = clauses.filter((c) => c.result === "FALSE").length;
+  const uCount = clauses.filter((c) => c.result === "UNKNOWN").length;
+  const docStatuses = a.resolution.document_statuses || [];
+  const missingList = (a.evaluation.missing_attributes || []).filter((m) => !a.resolution.resolved_facts[m]);
+  const conflictsList = a.resolution.conflicts || [];
+
+  const setVb = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setVb("vb-rules", clauses.length);
+  setVb("vb-rules-sub", clauses.length ? `${tCount} TRUE · ${fCount} FALSE · ${uCount} UNKNOWN` : "No binding rules active");
+  setVb("vb-proof", `${a.evidence.length} / ${docStatuses.length}`);
+  setVb("vb-missing", missingList.length);
+  setVb("vb-missing-sub", missingList.length ? missingList.join(", ") : "None flagged");
+  setVb("vb-conflicts", conflictsList.length);
+  setVb("vb-conflicts-sub", conflictsList.length ? "Equal-authority contradiction(s)" : "No unresolved conflicts");
+
   document.getElementById("result-evidence-pills").innerHTML = a.evidence
     .map((id, idx) => `<button class="ev-pill" style="animation-delay:${idx * 50}ms" onclick="inspectEvidence('${escapeHtml(id)}')">${escapeHtml(id)}</button>`)
     .join("");
@@ -415,14 +634,14 @@ function renderAnalysis() {
         .map((c) => `<div class="help-text"><strong>Correction:</strong> ${escapeHtml(String(c.previous_value ?? "N/A"))} &rarr; ${escapeHtml(String(c.corrected_value))}</div>`)
         .join("");
       return `
-      <div class="timeline-card status-${ds.status}" style="animation-delay:${idx * 35}ms" onclick="inspectEvidence('${escapeHtml(ds.doc_id)}')">
+      <div class="timeline-card status-${ds.status}${isEv ? " is-minimal-proof" : ""}" style="animation-delay:${idx * 35}ms" onclick="inspectEvidence('${escapeHtml(ds.doc_id)}')">
         <div class="doc-item-head">
           <span class="doc-id-tag">${escapeHtml(ds.doc_id)}</span>
           <span class="auth-badge auth-${ds.authority}">${ds.authority.replace("_", " ")}</span>
         </div>
         <div style="margin:6px 0;font-size:12px;">
           <strong>Status:</strong> ${ds.status}${ds.superseded_by ? ` (Superseded by ${escapeHtml(ds.superseded_by)})` : ""}
-          ${isEv ? ' <span class="badge badge-indigo">MINIMAL PROOF</span>' : ""}
+          ${isEv ? ' <span class="badge badge-indigo">MINIMAL PROOF</span>' : ' <span class="badge badge-neutral">NOT SELECTED</span>'}
         </div>
         <div class="help-text">${escapeHtml(ds.reason)}</div>
         ${corrText}
@@ -875,11 +1094,12 @@ function renderDnaTab(tab) {
   if (tab === "authority") {
     const trail = dna.authority_trail;
     container.innerHTML = `
-      <div class="table-wrap">
-        <table class="data-table">
+      <div class="authority-scroll-hint help-text">Scroll horizontally on narrow screens to view all 9 columns. Click or press Enter on any row to inspect evidence.</div>
+      <div class="table-wrap authority-table-wrap" role="region" aria-label="Authority trail table" tabindex="0">
+        <table class="data-table authority-table">
           <thead>
             <tr>
-              <th>Doc ID</th>
+              <th class="authority-sticky-col">Doc ID</th>
               <th>Source Type</th>
               <th>Claimed Issuer</th>
               <th>Approval</th>
@@ -894,16 +1114,16 @@ function renderDnaTab(tab) {
             ${trail.documents
               .map(
                 (d) => `
-              <tr onclick="inspectEvidence('${escapeHtml(d.doc_id)}')" style="cursor:pointer;">
-                <td class="mono"><strong>${escapeHtml(d.doc_id)}</strong></td>
-                <td><span class="auth-badge auth-${d.source_type}">${d.source_type}</span></td>
+              <tr tabindex="0" role="button" aria-label="Inspect ${escapeHtml(d.doc_id)}" onclick="inspectEvidence('${escapeHtml(d.doc_id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();inspectEvidence('${escapeHtml(d.doc_id)}');}" style="cursor:pointer;">
+                <td class="mono authority-sticky-col"><strong>${escapeHtml(d.doc_id)}</strong></td>
+                <td><span class="auth-badge auth-${d.source_type}">${escapeHtml(d.source_type.replace(/_/g, " "))}</span></td>
                 <td>${escapeHtml(d.claimed_issuing_authority)}</td>
                 <td>${escapeHtml(d.approval_status)}</td>
                 <td><span class="badge ${d.verification_status === "Verified" ? "badge-eligible" : d.verification_status === "Invalid" ? "badge-ineligible" : "badge-insufficient_info"}">${escapeHtml(d.verification_status)}</span></td>
                 <td class="mono">${escapeHtml(d.effective_date)}</td>
                 <td>${escapeHtml(d.target_entity)}<br><span class="help-text">${escapeHtml(d.applicable_scope)}</span></td>
-                <td class="mono" style="font-size:11px;">${d.relationships.length ? d.relationships.map((r) => `${r.source_doc_id} ${r.relation} ${r.target_doc_id}`).join("<br>") : "—"}</td>
-                <td><strong>${escapeHtml(d.resolution_outcome)}</strong>${d.in_minimum_proof ? ' <span class="badge badge-indigo">PROOF</span>' : ""}</td>
+                <td class="mono" style="font-size:11px;">${d.relationships.length ? d.relationships.map((r) => `${escapeHtml(r.source_doc_id)} ${escapeHtml(r.relation)} ${escapeHtml(r.target_doc_id)}`).join("<br>") : "—"}</td>
+                <td class="authority-outcome-cell"><strong>${escapeHtml(d.resolution_outcome)}</strong>${d.in_minimum_proof ? ' <span class="badge badge-indigo">PROOF</span>' : ""}</td>
               </tr>`
               )
               .join("")}
@@ -955,7 +1175,18 @@ function renderDnaTab(tab) {
   if (tab === "replay") {
     container.innerHTML = `<p class="help-text">Loading Decision History...</p>`;
     fetch(`/api/context-war/${encodeURIComponent(dna.case_id)}/history`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        if (!r.ok) {
+          const msg = await parseApiError(
+            r,
+            r.status === 401
+              ? "Audit authorization is required to view historical runs in this environment."
+              : "Unable to load decision history."
+          );
+          throw new Error(msg);
+        }
+        return r.json();
+      })
       .then((hist) => {
         const runs = hist.runs || [];
         container.innerHTML = `
@@ -968,6 +1199,11 @@ function renderDnaTab(tab) {
               </tbody>
             </table>
           </div>`;
+      })
+      .catch((err) => {
+        container.innerHTML = `
+          <div class="validation-msg" role="alert">${escapeHtml(err.message || "Failed to load decision history.")}</div>
+          <button type="button" class="btn btn-sm btn-ghost" style="margin-top:8px;" onclick="renderDnaTab('replay')">Retry</button>`;
       });
     return;
   }
@@ -1552,28 +1788,249 @@ async function runDemoEngine(expected = null) {
 }
 
 window.triggerReplay = async function (requestId) {
-  const res = await fetch(`/api/context-war/runs/${encodeURIComponent(requestId)}/replay`, { method: "POST" });
-  if (!res.ok) return;
-  const data = await res.json();
   const box = document.getElementById("replay-diff-box");
-  if (box) {
-    box.classList.remove("hidden");
-    box.innerHTML = `<strong>Replay ${escapeHtml(data.replayed_request_id)}</strong>: ${escapeHtml(data.replay_note)} Verdict: <strong>${data.replayed_decision.toUpperCase()}</strong> [${data.replayed_evidence.join(", ")}] (Matches Original: ${data.matches_original ? "YES" : "NO"})`;
+  try {
+    const res = await fetch(`/api/context-war/runs/${encodeURIComponent(requestId)}/replay`, { method: "POST" });
+    if (!res.ok) {
+      const msg = await parseApiError(
+        res,
+        res.status === 401
+          ? "Audit authorization is required to replay runs."
+          : "Replay failed."
+      );
+      if (box) {
+        box.classList.remove("hidden");
+        box.innerHTML = `<span class="validation-msg">${escapeHtml(msg)}</span>`;
+      }
+      return;
+    }
+    const data = await res.json();
+    if (box) {
+      box.classList.remove("hidden");
+      box.innerHTML = `<strong>Replay ${escapeHtml(data.replayed_request_id)}</strong>: ${escapeHtml(data.replay_note)} Verdict: <strong>${data.replayed_decision.toUpperCase()}</strong> [${data.replayed_evidence.join(", ")}] (Matches Original: ${data.matches_original ? "YES" : "NO"})`;
+    }
+  } catch {
+    if (box) {
+      box.classList.remove("hidden");
+      box.innerHTML = `<span class="validation-msg">Network error while replaying run.</span>`;
+    }
   }
 };
+
+function fmtPct(value) {
+  return typeof value === "number" && Number.isFinite(value) ? `${(value * 100).toFixed(1)}%` : "n/a";
+}
+
+function fmtNum(value, digits = 3) {
+  return typeof value === "number" && Number.isFinite(value) ? value.toFixed(digits) : "n/a";
+}
+
+async function loadBenchmarkReport() {
+  const box = document.getElementById("benchmark-report-box");
+  if (!box) return;
+  box.textContent = "Loading benchmark report...";
+  try {
+    const res = await fetch("/api/benchmark/report");
+    if (!res.ok) {
+      const msg = await parseApiError(res, "Benchmark report is unavailable.");
+      box.innerHTML = `<span class="validation-msg">${escapeHtml(msg)}</span>`;
+      return;
+    }
+    const data = await res.json();
+    const splits = data.splits || {};
+    const adv = data.adversarial || {};
+    const rep = data.repeatability || null;
+    const splitKeys = ["development", "validation", "held_out"].filter((k) => splits[k]);
+    const splitLabels = {
+      development: "Development",
+      validation: "Validation",
+      held_out: "Held-out",
+    };
+
+    // Headline metrics taken from held_out if available, otherwise first available split
+    const primaryKey = splits.held_out ? "held_out" : splitKeys[0];
+    const primary = primaryKey ? splits[primaryKey] : {};
+    const primaryLabel = primaryKey ? splitLabels[primaryKey] || primaryKey : "Split";
+
+    const kpiHtml = `
+      <div class="bm-kpi-grid">
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Accuracy (${escapeHtml(primaryLabel)})</span>
+          <strong class="bm-kpi-val mono text-emerald">${fmtPct(primary.overall_accuracy)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Macro F1</span>
+          <strong class="bm-kpi-val mono">${fmtNum(primary.macro_f1, 3)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Proof Validity</span>
+          <strong class="bm-kpi-val mono text-emerald">${fmtPct(primary.proof_validity_rate)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Proof Optimality</span>
+          <strong class="bm-kpi-val mono text-gold">${fmtPct(primary.proof_optimality_rate)}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">Adversarial Defense</span>
+          <strong class="bm-kpi-val mono">${adv.defended_count ?? 0}/${adv.total_attacks ?? 0}</strong>
+        </div>
+        <div class="bm-kpi-card">
+          <span class="bm-kpi-label">P95 Latency</span>
+          <strong class="bm-kpi-val mono">${typeof primary.p95_latency_ms === "number" ? `${primary.p95_latency_ms.toFixed(2)} ms` : "n/a"}</strong>
+        </div>
+      </div>`;
+
+    const barsHtml = splitKeys.length
+      ? `<div class="bm-section">
+          <div class="bm-section-title">Dataset Split Comparison</div>
+          <div class="bm-bars-list">
+            ${splitKeys
+              .map((k) => {
+                const s = splits[k];
+                const acc = typeof s.overall_accuracy === "number" ? s.overall_accuracy * 100 : 0;
+                const val = typeof s.proof_validity_rate === "number" ? s.proof_validity_rate * 100 : 0;
+                const opt = typeof s.proof_optimality_rate === "number" ? s.proof_optimality_rate * 100 : 0;
+                const tip = `${splitLabels[k]} • ${s.total_cases ?? 0} cases • Accuracy ${acc.toFixed(1)}% • Macro F1 ${fmtNum(s.macro_f1, 3)} • False Eligible ${s.false_eligible_count ?? 0} • False Ineligible ${s.false_ineligible_count ?? 0} • P95 ${s.p95_latency_ms ?? "n/a"} ms`;
+                return `<div class="bm-bar-row" title="${escapeHtml(tip)}">
+                  <div class="bm-bar-meta">
+                    <span class="bm-bar-name">${escapeHtml(splitLabels[k] || k)} <span class="mono bm-bar-count">(${s.total_cases ?? 0} cases)</span></span>
+                    <span class="bm-bar-nums mono">Acc ${fmtPct(s.overall_accuracy)} &bull; Valid ${fmtPct(s.proof_validity_rate)} &bull; Opt ${fmtPct(s.proof_optimality_rate)}</span>
+                  </div>
+                  <div class="bm-bar-track-group">
+                    <div class="bm-bar-track"><div class="bm-bar-fill bm-fill-emerald" style="width:${Math.max(0, Math.min(100, acc))}%"></div></div>
+                    <div class="bm-bar-track"><div class="bm-bar-fill bm-fill-gold" style="width:${Math.max(0, Math.min(100, opt))}%"></div></div>
+                  </div>
+                </div>`;
+              })
+              .join("")}
+          </div>
+          <div class="bm-bar-legend">
+            <span><i class="bm-swatch bm-fill-emerald"></i>Accuracy</span>
+            <span><i class="bm-swatch bm-fill-gold"></i>Proof Optimality</span>
+          </div>
+        </div>`
+      : "";
+
+    const rows = splitKeys
+      .map((k) => {
+        const s = splits[k];
+        return `<tr>
+          <td><strong>${escapeHtml(splitLabels[k] || k)}</strong></td>
+          <td class="mono">${s.total_cases ?? "n/a"}</td>
+          <td class="mono">${fmtPct(s.overall_accuracy)}</td>
+          <td class="mono">${fmtNum(s.macro_f1, 3)}</td>
+          <td class="mono">${s.false_eligible_count ?? "n/a"}</td>
+          <td class="mono">${fmtPct(s.proof_validity_rate)}</td>
+          <td class="mono">${fmtPct(s.proof_optimality_rate)}</td>
+          <td class="mono">${typeof s.mean_latency_ms === "number" ? `${s.mean_latency_ms.toFixed(2)} ms` : "n/a"}</td>
+        </tr>`;
+      })
+      .join("");
+
+    const calloutHtml = `
+      <div class="bm-callout">
+        <div class="bm-callout-item">
+          <strong>Proof Validity</strong>
+          <p>Confirms cited document IDs are distinct, exist in the case packet, stay within the 1–5 limit, and satisfy validation checks. <em>A valid proof structure does not by itself guarantee the underlying verdict is correct.</em></p>
+        </div>
+        <div class="bm-callout-item">
+          <strong>Proof Optimality</strong>
+          <p>Measures whether the selected proof matches the minimal sufficient document set without redundant records.</p>
+        </div>
+      </div>`;
+
+    const advResults = Array.isArray(adv.results) ? adv.results : [];
+    const advHtml = adv.total_attacks
+      ? `<div class="bm-section">
+          <div class="bm-section-head">
+            <span class="bm-section-title">Adversarial Testing</span>
+            <span class="status-pill ${adv.defended_count === adv.total_attacks ? "status-eligible" : "status-ineligible"}">${adv.defended_count ?? 0} / ${adv.total_attacks ?? 0} Defended</span>
+          </div>
+          ${advResults.length ? `<div class="table-wrap"><table class="data-table">
+            <thead><tr><th>Case</th><th>Attack Category</th><th>Expected &rarr; Actual</th><th>Proof</th><th>Status</th></tr></thead>
+            <tbody>${advResults.map((r) => `<tr>
+              <td class="mono"><strong>${escapeHtml(r.case_id || "")}</strong></td>
+              <td class="mono">${escapeHtml(r.attack_category || r.scenario_type || "")}</td>
+              <td class="mono">${escapeHtml(r.expected_decision || "")} &rarr; ${escapeHtml(r.actual_decision || "")}</td>
+              <td class="mono">${Array.isArray(r.actual_proof) ? escapeHtml(r.actual_proof.join(", ")) : "—"}</td>
+              <td><span class="badge ${r.verdict_correct && r.proof_valid ? "badge-eligible" : "badge-ineligible"}">${r.verdict_correct && r.proof_valid ? "PASS" : "FAIL"}</span></td>
+            </tr>`).join("")}</tbody>
+          </table></div>` : ""}
+        </div>`
+      : "";
+
+    const repHtml = rep
+      ? `<div class="bm-section">
+          <div class="bm-section-title">Repeatability &amp; Determinism</div>
+          <div class="bm-rep-grid">
+            <div class="bm-rep-item"><span>Sampled Runs</span><strong class="mono">${rep.cases_sampled ?? "n/a"} &times; ${rep.repeats_per_case ?? "n/a"}</strong></div>
+            <div class="bm-rep-item"><span>Verdict Consistency</span><strong class="mono">${fmtPct(rep.verdict_consistency_rate)}</strong></div>
+            <div class="bm-rep-item"><span>Proof Consistency</span><strong class="mono">${fmtPct(rep.proof_consistency_rate)}</strong></div>
+            <div class="bm-rep-item"><span>Median / P95</span><strong class="mono">${rep.median_latency_ms ?? "n/a"} / ${rep.p95_latency_ms ?? "n/a"} ms</strong></div>
+            <div class="bm-rep-item"><span>Concurrent Valid</span><strong class="mono">${rep.concurrent_valid_proofs ?? "n/a"} / ${rep.concurrent_total ?? "n/a"}</strong></div>
+          </div>
+        </div>`
+      : "";
+
+    box.innerHTML = `
+      <div class="bm-meta-bar help-text">
+        <span>Dataset <strong class="mono">v${escapeHtml(data.dataset_version || "n/a")}</strong></span>
+        <span>Hash <code class="mono" title="${escapeHtml(String(data.dataset_hash || ""))}">${escapeHtml(String(data.dataset_hash || "").slice(0, 16))}…</code></span>
+        <span>Total Cases <strong class="mono">${data.total_cases ?? "n/a"}</strong></span>
+        ${data.generated_at ? `<span>Generated <span class="mono">${escapeHtml(formatCaseTimestamp(data.generated_at))}</span></span>` : ""}
+      </div>
+      ${kpiHtml}
+      ${barsHtml}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Split</th><th>Cases</th><th>Accuracy</th><th>Macro F1</th><th>False Elig</th><th>Proof Valid</th><th>Optimal</th><th>Mean Latency</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="8" class="empty-cell">No split data present.</td></tr>`}</tbody>
+        </table>
+      </div>
+      ${calloutHtml}
+      ${advHtml}
+      ${repHtml}`;
+  } catch {
+    box.innerHTML = `<span class="validation-msg">Network error loading benchmark report.</span>`;
+  }
+}
 
 async function loadObservabilityMetrics() {
   const box = document.getElementById("obs-metrics-box");
   if (!box) return;
   try {
     const res = await fetch("/api/observability/metrics");
+    if (!res.ok) {
+      box.textContent = "Failed to load telemetry metrics.";
+      return;
+    }
     const m = await res.json();
+    const layers = m.layer_avg_ms || {};
+    const layerEntries = [
+      ["Extraction", Number(layers.extraction || 0)],
+      ["Resolution", Number(layers.resolution || 0)],
+      ["Evaluation", Number(layers.evaluation || 0)],
+      ["Optimization", Number(layers.optimization || 0)],
+    ];
+    const maxLayer = Math.max(...layerEntries.map((x) => x[1]), 0.01);
+
     box.innerHTML = `
       <div class="stats-grid" style="margin-top:8px;">
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Total Analyses</span></div><strong class="stat-value mono">${m.total_analyses}</strong></div>
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Success / Fail</span></div><strong class="stat-value mono">${m.successful_analyses} / ${m.failed_analyses}</strong></div>
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Avg Total (ms)</span></div><strong class="stat-value mono">${m.avg_processing_ms}</strong></div>
-        <div class="stat-card"><div class="stat-top"><span class="stat-label">Layers (E/R/V/O ms)</span></div><strong class="stat-value mono" style="font-size:15px;">${m.layer_avg_ms.extraction} / ${m.layer_avg_ms.resolution} / ${m.layer_avg_ms.evaluation} / ${m.layer_avg_ms.optimization}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Total Analyses</span></div><strong class="stat-value mono">${m.total_analyses ?? 0}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Success / Fail</span></div><strong class="stat-value mono">${m.successful_analyses ?? 0} / ${m.failed_analyses ?? 0}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Avg Total (ms)</span></div><strong class="stat-value mono">${m.avg_processing_ms ?? 0}</strong></div>
+        <div class="stat-card"><div class="stat-top"><span class="stat-label">Layer Sum (ms)</span></div><strong class="stat-value mono">${layerEntries.reduce((a, b) => a + b[1], 0).toFixed(2)}</strong></div>
+      </div>
+      <div class="obs-layer-bars">
+        ${layerEntries
+          .map(
+            ([label, val]) => `<div class="obs-layer-row">
+              <span class="obs-layer-name">${label}</span>
+              <div class="bm-bar-track"><div class="bm-bar-fill bm-fill-gold" style="width:${Math.max(val > 0 ? 4 : 0, Math.min(100, (val / maxLayer) * 100)).toFixed(1)}%"></div></div>
+              <span class="obs-layer-val mono">${val.toFixed(2)} ms</span>
+            </div>`
+          )
+          .join("")}
       </div>`;
   } catch {
     box.textContent = "Failed to load telemetry metrics.";
@@ -1718,13 +2175,42 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("input-file-upload").addEventListener("change", (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => parseBulkDocuments(String(reader.result));
-    reader.readAsText(file);
+    e.target.value = "";
+    handleWorkspaceFileUpload(file);
   });
+  const wsDropzone = document.getElementById("workspace-dropzone");
+  const wsFileInput = document.getElementById("input-file-upload");
+  if (wsDropzone && wsFileInput) {
+    wsDropzone.addEventListener("click", () => wsFileInput.click());
+    wsDropzone.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        wsFileInput.click();
+      }
+    });
+    wsDropzone.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      wsDropzone.classList.add("is-dragover");
+    });
+    wsDropzone.addEventListener("dragleave", () => wsDropzone.classList.remove("is-dragover"));
+    wsDropzone.addEventListener("drop", (e) => {
+      e.preventDefault();
+      wsDropzone.classList.remove("is-dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file) handleWorkspaceFileUpload(file);
+    });
+  }
+  const libFilterStatus = document.getElementById("library-filter-status");
+  if (libFilterStatus) libFilterStatus.addEventListener("change", renderLibraryDocuments);
+  const libFilterType = document.getElementById("library-filter-type");
+  if (libFilterType) libFilterType.addEventListener("change", renderLibraryDocuments);
+  const refreshBmBtn = document.getElementById("btn-refresh-benchmark");
+  if (refreshBmBtn) refreshBmBtn.addEventListener("click", loadBenchmarkReport);
   document.getElementById("btn-clear-case").addEventListener("click", () => {
     state.documents = [];
+    state.docMeta = {};
     state.analysis = null;
+    setWorkspaceUploadStatus("");
     renderDocList();
     renderAnalysis();
   });
@@ -2007,95 +2493,124 @@ function setAuthFeedback(msg, isOk = false) {
   el.textContent = msg;
 }
 
+async function withSubmitLock(formEvent, fn) {
+  const form = formEvent?.target;
+  const btn = form?.querySelector ? form.querySelector('button[type="submit"], button') : null;
+  if (btn?.disabled) return;
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Working...";
+  }
+  try {
+    await fn();
+  } catch (err) {
+    setAuthFeedback(err?.message || "Network error. Please retry.");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+
 window.submitLogin = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: document.getElementById("auth-login-email").value,
-      password: document.getElementById("auth-login-pw").value,
-      account_type: state.authAudience,
-    }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: document.getElementById("auth-login-email").value,
+        password: document.getElementById("auth-login-pw").value,
+        account_type: state.authAudience,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Login failed (${res.status}).`);
+      return;
+    }
+    state.currentUser = data.user;
+    updateAuthNavbar();
+    loadDashboard();
+    switchView("account");
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Login failed.");
-    return;
-  }
-  state.currentUser = data.user;
-  updateAuthNavbar();
-  loadDashboard();
-  switchView("account");
 };
 
 window.submitIndividualRegister = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/individual/register", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      full_name: document.getElementById("reg-ind-name").value,
-      email: document.getElementById("reg-ind-email").value,
-      institution: document.getElementById("reg-ind-inst").value || null,
-      designation: document.getElementById("reg-ind-role").value || null,
-      password: document.getElementById("reg-ind-pw").value,
-      confirm_password: document.getElementById("reg-ind-pw2").value,
-    }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/individual/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: document.getElementById("reg-ind-name").value,
+        email: document.getElementById("reg-ind-email").value,
+        institution: document.getElementById("reg-ind-inst").value || null,
+        designation: document.getElementById("reg-ind-role").value || null,
+        password: document.getElementById("reg-ind-pw").value,
+        confirm_password: document.getElementById("reg-ind-pw2").value,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Registration failed (${res.status}).`);
+      return;
+    }
+    setAuthFeedback(
+      data.dev_verification_token
+        ? `Registered! Local verification token: ${data.dev_verification_token} — switch to Verify Email tab.`
+        : (data.message || "Registration successful. Check your email to verify your account."),
+      true
+    );
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Registration failed.");
-    return;
-  }
-  setAuthFeedback(
-    data.dev_verification_token
-      ? `Registered! Local verification token: ${data.dev_verification_token} — switch to Verify Email tab.`
-      : (data.message || "Registration successful. Check your email to verify your account."),
-    true
-  );
 };
 
 window.submitOrgRegister = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/organization/register", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      organization_name: document.getElementById("reg-org-name").value,
-      official_email: document.getElementById("reg-org-email").value,
-      organization_type: document.getElementById("reg-org-type").value,
-      administrator_name: document.getElementById("reg-org-admin").value,
-      contact_phone: document.getElementById("reg-org-phone").value || null,
-      password: document.getElementById("reg-org-pw").value,
-    }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/organization/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        organization_name: document.getElementById("reg-org-name").value,
+        official_email: document.getElementById("reg-org-email").value,
+        organization_type: document.getElementById("reg-org-type").value,
+        administrator_name: document.getElementById("reg-org-admin").value,
+        contact_phone: document.getElementById("reg-org-phone").value || null,
+        password: document.getElementById("reg-org-pw").value,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Organization registration failed (${res.status}).`);
+      return;
+    }
+    setAuthFeedback(
+      data.dev_verification_token
+        ? `Org status: ${data.organization_verification_status}. Email token: ${data.dev_verification_token}`
+        : `Org status: ${data.organization_verification_status}. ${data.message || "Check your email to verify."}`,
+      true
+    );
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Organization registration failed.");
-    return;
-  }
-  setAuthFeedback(
-    data.dev_verification_token
-      ? `Org status: ${data.organization_verification_status}. Email token: ${data.dev_verification_token}`
-      : `Org status: ${data.organization_verification_status}. ${data.message || "Check your email to verify."}`,
-    true
-  );
 };
 
 window.submitEmailVerify = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/verify-email", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: document.getElementById("verify-tok").value }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/verify-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: document.getElementById("verify-tok").value }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Verification failed (${res.status}).`);
+      return;
+    }
+    setAuthFeedback("Email verified! You can now Sign In.", true);
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Verification failed.");
-    return;
-  }
-  setAuthFeedback("Email verified! You can now Sign In.", true);
 };
 
 window.submitResetReq = async function (e) {
@@ -2260,7 +2775,107 @@ window.selectKnowledgeGraphNode = function (nodeId) {
   }
 };
 
+function ensureKgViewState() {
+  if (!state.kgView) {
+    state.kgView = {
+      zoom: 1,
+      showEdges: true,
+      showLabels: true,
+      legendOpen: true,
+      hiddenGroups: new Set(),
+    };
+  }
+  return state.kgView;
+}
+
+function getKgSemanticGroup(nodeType) {
+  if (nodeType === "Policy" || nodeType === "PolicyClause") return "Policy";
+  if (nodeType === "OfficialCorrection") return "Correction";
+  if (nodeType === "StudentAttribute" || nodeType === "Student" || nodeType === "Company" || nodeType === "PlacementDrive") return "Fact";
+  if (nodeType === "EvidenceSet" || nodeType === "Decision") return "Proof";
+  return "Document";
+}
+
+function rerenderCurrentKg() {
+  const dnaContent = document.getElementById("dna-content");
+  if (dnaContent && state._lastKg) {
+    renderKnowledgeGraphContent(dnaContent, state._lastKg);
+  }
+}
+
+window.kgZoom = function (delta) {
+  const v = ensureKgViewState();
+  v.zoom = Math.max(0.6, Math.min(2.0, Number((v.zoom + delta).toFixed(2))));
+  rerenderCurrentKg();
+};
+
+window.kgResetView = function () {
+  const v = ensureKgViewState();
+  v.zoom = 1;
+  v.showEdges = true;
+  v.showLabels = true;
+  v.hiddenGroups.clear();
+  state.kgSelectedNode = null;
+  rerenderCurrentKg();
+};
+
+window.kgToggleEdges = function () {
+  const v = ensureKgViewState();
+  v.showEdges = !v.showEdges;
+  rerenderCurrentKg();
+};
+
+window.kgToggleLabels = function () {
+  const v = ensureKgViewState();
+  v.showLabels = !v.showLabels;
+  rerenderCurrentKg();
+};
+
+window.kgToggleLegend = function () {
+  const v = ensureKgViewState();
+  v.legendOpen = !v.legendOpen;
+  rerenderCurrentKg();
+};
+
+window.kgToggleGroup = function (group) {
+  const v = ensureKgViewState();
+  if (v.hiddenGroups.has(group)) v.hiddenGroups.delete(group);
+  else v.hiddenGroups.add(group);
+  rerenderCurrentKg();
+};
+
+window.kgSetAllGroups = function (showAll) {
+  const v = ensureKgViewState();
+  if (showAll) v.hiddenGroups.clear();
+  else ["Document", "Policy", "Fact", "Correction", "Proof"].forEach((g) => v.hiddenGroups.add(g));
+  rerenderCurrentKg();
+};
+
+function renderNodeGlyph(group, stroke, fill) {
+  if (group === "Policy") {
+    return `<polygon points="16,8 23,15 16,22 9,15" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  if (group === "Correction") {
+    return `<polygon points="16,8 22.5,11.7 22.5,18.3 16,22 9.5,18.3 9.5,11.7" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  if (group === "Fact") {
+    return `<circle cx="16" cy="15" r="6.5" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  if (group === "Proof") {
+    return `<path d="M16 8 L22 10.5 V15.5 C22 19 19.3 21.6 16 22.5 C12.7 21.6 10 19 10 15.5 V10.5 Z" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+  }
+  return `<rect x="10" y="9" width="12" height="12" rx="2" fill="${fill}" stroke="${stroke}" stroke-width="1.6"/>`;
+}
+
 function renderKnowledgeGraphContent(container, kg) {
+  state._lastKg = kg;
+  const view = ensureKgViewState();
+
+  if (!kg || !Array.isArray(kg.nodes) || kg.nodes.length === 0) {
+    container.innerHTML = `<div class="empty-state" style="padding:28px;"><h4>No Graph Data Available</h4><p class="help-text">Run an analysis with documents to populate the Evidence Knowledge Graph.</p></div>`;
+    return;
+  }
+
   const colOrder = {
     Student: 0,
     Company: 0,
@@ -2274,66 +2889,75 @@ function renderKnowledgeGraphContent(container, kg) {
     Decision: 3,
   };
   const typeColors = {
-    Policy: { stroke: "#f59e0b", fill: "#16120b" },
-    OfficialCorrection: { stroke: "#f97316", fill: "#1b120c" },
-    Document: { stroke: "#3b82f6", fill: "#0d1522" },
-    Student: { stroke: "#06b6d4", fill: "#0b191e" },
-    Company: { stroke: "#06b6d4", fill: "#0b191e" },
-    PlacementDrive: { stroke: "#06b6d4", fill: "#0b191e" },
-    PolicyClause: { stroke: "#a855f7", fill: "#150f22" },
-    StudentAttribute: { stroke: "#6366f1", fill: "#111326" },
-    EvidenceSet: { stroke: "#10b981", fill: "#0a1c16" },
-    Decision: { stroke: "#22c55e", fill: "#0b2216" },
+    Policy: { stroke: "#E8A849", fill: "#18140C" },
+    OfficialCorrection: { stroke: "#F59E0B", fill: "#19130A" },
+    Document: { stroke: "#94A3B8", fill: "#111622" },
+    Student: { stroke: "#38BDF8", fill: "#0D1822" },
+    Company: { stroke: "#38BDF8", fill: "#0D1822" },
+    PlacementDrive: { stroke: "#38BDF8", fill: "#0D1822" },
+    PolicyClause: { stroke: "#F5B942", fill: "#17140E" },
+    StudentAttribute: { stroke: "#A1A1AA", fill: "#131826" },
+    EvidenceSet: { stroke: "#10B981", fill: "#0C1915" },
+    Decision: { stroke: "#10B981", fill: "#0B1D17" },
   };
   const edgeColors = {
-    DOCUMENT_SUPERSEDES: "#6b7280",
-    DOCUMENT_CORRECTS: "#f97316",
-    DOCUMENT_CONTRADICTS: "#ef4444",
-    EVIDENCE_USED_IN: "#10b981",
-    DECISION_DERIVED_FROM: "#22c55e",
-    DOCUMENT_SUPPORTS: "#3b82f6",
-    FACT_ESTABLISHED_BY: "#6366f1",
-    POLICY_CONTAINS: "#a855f7",
-    POLICY_APPLIES_TO: "#f59e0b",
+    DOCUMENT_SUPERSEDES: "#71717A",
+    DOCUMENT_CORRECTS: "#F59E0B",
+    DOCUMENT_CONTRADICTS: "#EF4444",
+    EVIDENCE_USED_IN: "#10B981",
+    DECISION_DERIVED_FROM: "#10B981",
+    DOCUMENT_SUPPORTS: "#94A3B8",
+    FACT_ESTABLISHED_BY: "#A1A1AA",
+    POLICY_CONTAINS: "#E8A849",
+    POLICY_APPLIES_TO: "#E8A849",
   };
 
-  const cols = [[], [], [], []];
+  // Count semantic groups across full real graph
+  const groupCounts = { Document: 0, Policy: 0, Fact: 0, Correction: 0, Proof: 0 };
   kg.nodes.forEach((n) => {
+    const g = getKgSemanticGroup(n.type);
+    groupCounts[g] = (groupCounts[g] || 0) + 1;
+  });
+
+  const visibleNodes = kg.nodes.filter((n) => !view.hiddenGroups.has(getKgSemanticGroup(n.type)));
+  const visibleIds = new Set(visibleNodes.map((n) => n.id));
+  const visibleEdges = kg.edges.filter((e) => visibleIds.has(e.source) && visibleIds.has(e.target));
+
+  const cols = [[], [], [], []];
+  visibleNodes.forEach((n) => {
     cols[colOrder[n.type] ?? 0].push(n);
   });
 
-  const nodeW = 168;
-  const nodeH = 44;
+  const nodeW = 178;
+  const nodeH = 48;
   const gapY = 12;
-  const colX = [20, 245, 470, 695];
+  const colX = [20, 248, 476, 704];
   const maxRows = Math.max(...cols.map((c) => c.length), 1);
-  const svgH = Math.max(270, maxRows * (nodeH + gapY) + 48);
-  const svgW = 885;
+  const svgH = Math.max(290, maxRows * (nodeH + gapY) + 56);
+  const svgW = 902;
 
   const pos = {};
   cols.forEach((colNodes, cIdx) => {
     const totalH = colNodes.length * nodeH + Math.max(0, colNodes.length - 1) * gapY;
-    const topY = (svgH - totalH) / 2;
+    const topY = (svgH - totalH) / 2 + 8;
     colNodes.forEach((n, rIdx) => {
       pos[n.id] = { x: colX[cIdx], y: topY + rIdx * (nodeH + gapY), node: n };
     });
   });
 
-  // Compute highlighted path (direct edges + forward reachability to EvidenceSet/Decision)
-  const sel = state.kgSelectedNode;
+  const sel = state.kgSelectedNode && visibleIds.has(state.kgSelectedNode) ? state.kgSelectedNode : null;
   const highlightedEdges = new Set();
   const highlightedNodes = new Set();
   if (sel) {
     highlightedNodes.add(sel);
-    kg.edges.forEach((e, idx) => {
+    visibleEdges.forEach((e, idx) => {
       if (e.source === sel || e.target === sel) {
         highlightedEdges.add(idx);
         highlightedNodes.add(e.source);
         highlightedNodes.add(e.target);
       }
     });
-    // Extend 1 hop to DECISION from any highlighted EvidenceSet
-    kg.edges.forEach((e, idx) => {
+    visibleEdges.forEach((e, idx) => {
       if (highlightedNodes.has(e.target) && e.relation === "DECISION_DERIVED_FROM") {
         highlightedEdges.add(idx);
         highlightedNodes.add(e.source);
@@ -2341,82 +2965,135 @@ function renderKnowledgeGraphContent(container, kg) {
     });
   }
 
-  const edgesSvg = kg.edges
-    .map((e, idx) => {
-      const s = pos[e.source];
-      const t = pos[e.target];
-      if (!s || !t) return "";
-      const sameCol = Math.abs(s.x - t.x) < 10;
-      const x1 = s.x + nodeW;
-      const y1 = s.y + nodeH / 2;
-      const x2 = sameCol ? t.x + nodeW : t.x;
-      const y2 = t.y + nodeH / 2;
-      const cx1 = sameCol ? x1 + 42 : x1 + (x2 - x1) * 0.45;
-      const cx2 = sameCol ? x2 + 42 : x2 - (x2 - x1) * 0.45;
-      const col = edgeColors[e.relation] || "#4b5563";
-      const dash = e.relation === "DOCUMENT_SUPERSEDES" ? 'stroke-dasharray="4 4"' : "";
+  const edgesSvg = view.showEdges
+    ? visibleEdges
+        .map((e, idx) => {
+          const s = pos[e.source];
+          const t = pos[e.target];
+          if (!s || !t) return "";
+          const sameCol = Math.abs(s.x - t.x) < 10;
+          const x1 = s.x + nodeW;
+          const y1 = s.y + nodeH / 2;
+          const x2 = sameCol ? t.x + nodeW : t.x;
+          const y2 = t.y + nodeH / 2;
+          const cx1 = sameCol ? x1 + 42 : x1 + (x2 - x1) * 0.45;
+          const cx2 = sameCol ? x2 + 42 : x2 - (x2 - x1) * 0.45;
+          const col = edgeColors[e.relation] || "#52525B";
+          const isDashed = e.relation === "DOCUMENT_SUPERSEDES" || e.relation === "DOCUMENT_CONTRADICTS";
+          const dash = isDashed ? 'stroke-dasharray="5 4"' : "";
 
-      const isGlow = sel && highlightedEdges.has(idx);
-      const isDim = sel && !isGlow;
-      const opacity = isGlow ? "1" : isDim ? "0.14" : "0.7";
-      const sw = isGlow ? "3.2" : "1.6";
-      const filterAttr = isGlow ? 'filter="url(#kgStringGlow)"' : "";
-      const cls = isGlow ? 'class="kg-edge-glow"' : "";
+          const isGlow = sel && highlightedEdges.has(idx);
+          const isDim = sel && !isGlow;
+          const opacity = isGlow ? "1" : isDim ? "0.14" : "0.68";
+          const sw = isGlow ? "3.0" : "1.5";
+          const filterAttr = isGlow ? 'filter="url(#kgStringGlow)"' : "";
+          const cls = isGlow ? 'class="kg-edge-glow"' : "";
 
-      return `<path ${cls} d="M ${x1},${y1} C ${cx1},${y1} ${cx2},${y2} ${x2},${y2}" fill="none" stroke="${col}" stroke-opacity="${opacity}" stroke-width="${sw}" ${dash} ${filterAttr}><title>${escapeHtml(e.source)} ${escapeHtml(e.relation)} ${escapeHtml(e.target)}</title></path>`;
-    })
-    .join("");
+          return `<path ${cls} d="M ${x1},${y1} C ${cx1},${y1} ${cx2},${y2} ${x2},${y2}" fill="none" stroke="${col}" stroke-opacity="${opacity}" stroke-width="${sw}" ${dash} ${filterAttr}><title>${escapeHtml(e.source)} ${escapeHtml(e.relation)} ${escapeHtml(e.target)}</title></path>`;
+        })
+        .join("")
+    : "";
 
   const nodesSvg = Object.values(pos)
     .map(({ x, y, node }) => {
-      const pal = typeColors[node.type] || { stroke: "#6b7280", fill: "#111827" };
+      const group = getKgSemanticGroup(node.type);
+      const pal = typeColors[node.type] || { stroke: "#94A3B8", fill: "#131826" };
       const shortLabel = node.label.length > 20 ? node.label.slice(0, 19) + "…" : node.label;
       const isSelected = sel === node.id;
       const isConnected = sel && highlightedNodes.has(node.id);
       const isDim = sel && !isConnected;
-      const opacityAttr = isDim ? 'opacity="0.25"' : 'opacity="1"';
-      const sw = isSelected ? "2.6" : isConnected ? "2.0" : "1.5";
+      const opacityAttr = isDim ? 'opacity="0.22"' : 'opacity="1"';
+      const sw = isSelected ? "2.4" : isConnected ? "1.9" : "1.3";
       const filterAttr = isSelected ? 'filter="url(#kgStringGlow)"' : "";
+      const rx = group === "Fact" ? "20" : group === "Policy" || group === "Correction" ? "4" : "8";
 
       return `
       <g transform="translate(${x}, ${y})" style="cursor:pointer" ${opacityAttr} onclick="selectKnowledgeGraphNode('${escapeHtml(node.id)}')">
-        <rect width="${nodeW}" height="${nodeH}" rx="8" fill="${pal.fill}" stroke="${pal.stroke}" stroke-width="${sw}" ${filterAttr}/>
-        <text x="10" y="17" font-size="9" font-weight="700" fill="${pal.stroke}">${escapeHtml(node.type.toUpperCase())}</text>
-        <text x="10" y="34" font-size="11.5" font-weight="600" fill="#f8fafc">${escapeHtml(shortLabel)}</text>
+        <rect width="${nodeW}" height="${nodeH}" rx="${rx}" fill="${pal.fill}" stroke="${pal.stroke}" stroke-width="${sw}" ${filterAttr}/>
+        ${renderNodeGlyph(group, pal.stroke, pal.fill)}
+        ${view.showLabels ? `<text x="30" y="18" font-size="9" font-weight="700" fill="${pal.stroke}">${escapeHtml(node.type.toUpperCase())}</text><text x="30" y="35" font-size="11" font-weight="600" fill="#F4F4F5">${escapeHtml(shortLabel)}</text>` : `<text x="30" y="28" font-size="10.5" font-weight="600" fill="${pal.stroke}">${escapeHtml(node.id)}</text>`}
         <title>${escapeHtml(node.type)}: ${escapeHtml(node.label)}</title>
       </g>`;
     })
     .join("");
 
+  const legendMeta = [
+    { group: "Document", label: "Document", shape: "Rect", color: "#94A3B8" },
+    { group: "Policy", label: "Policy / Clause", shape: "Diamond", color: "#E8A849" },
+    { group: "Fact", label: "Fact / Entity", shape: "Circle", color: "#38BDF8" },
+    { group: "Correction", label: "Correction", shape: "Hexagon", color: "#F59E0B" },
+    { group: "Proof", label: "Proof / Verdict", shape: "Shield", color: "#10B981" },
+  ];
+
+  const legendHtml = view.legendOpen
+    ? `<aside class="kg-floating-legend" aria-label="Node anatomy legend">
+        <div class="kg-legend-head">
+          <strong>Node Anatomy</strong>
+          <div class="kg-legend-mini-btns">
+            <button type="button" class="kg-mini-btn" onclick="kgSetAllGroups(true)">Show All</button>
+            <button type="button" class="kg-mini-btn" onclick="kgSetAllGroups(false)">Hide All</button>
+          </div>
+        </div>
+        <div class="kg-legend-items">
+          ${legendMeta
+            .map((m) => {
+              const hidden = view.hiddenGroups.has(m.group);
+              return `<button type="button" class="kg-legend-item${hidden ? " is-hidden-group" : ""}" onclick="kgToggleGroup('${m.group}')">
+                <span class="kg-legend-dot" style="border-color:${m.color};color:${m.color};">${m.shape[0]}</span>
+                <span class="kg-legend-name">${m.label}</span>
+                <span class="kg-legend-count mono">${groupCounts[m.group] || 0}</span>
+              </button>`;
+            })
+            .join("")}
+        </div>
+        <div class="kg-legend-edges">
+          <span><i class="kg-edge-sample solid"></i> Established</span>
+          <span><i class="kg-edge-sample dashed"></i> Superseded / Conflict</span>
+        </div>
+      </aside>`
+    : "";
+
   container.innerHTML = `
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:8px;flex-wrap:wrap;">
-      <span class="help-text">
-        <strong>${kg.node_count}</strong> Nodes · <strong>${kg.edge_count}</strong> Verified Edges
-        ${sel ? ` · Highlighting path for <strong class="mono">${escapeHtml(sel)}</strong>` : " · Click any node to glow its connected path"}
-      </span>
-      ${sel ? `<button class="btn btn-sm btn-ghost" onclick="selectKnowledgeGraphNode('${escapeHtml(sel)}')">Reset Path</button>` : ""}
+    <div class="kg-toolbar">
+      <div class="kg-stats help-text">
+        <strong class="mono">${visibleNodes.length}/${kg.node_count}</strong> Nodes &bull;
+        <strong class="mono">${visibleEdges.length}/${kg.edge_count}</strong> Edges
+        ${sel ? ` &bull; Path: <strong class="mono text-gold">${escapeHtml(sel)}</strong>` : " &bull; Click any node to trace its path"}
+      </div>
+      <div class="kg-controls">
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgZoom(-0.15)" title="Zoom out" aria-label="Zoom out">&minus;</button>
+        <span class="kg-zoom-readout mono">${Math.round(view.zoom * 100)}%</span>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgZoom(0.15)" title="Zoom in" aria-label="Zoom in">+</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgToggleEdges()">Edges: ${view.showEdges ? "On" : "Off"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgToggleLabels()">Labels: ${view.showLabels ? "On" : "Off"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgToggleLegend()">${view.legendOpen ? "Hide Legend" : "Legend"}</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="kgResetView()">Reset</button>
+      </div>
     </div>
-    <div class="viz-container" style="margin-bottom:14px;">
-      <svg viewBox="0 0 ${svgW} ${svgH}" width="100%" height="${svgH}">
-        <defs>
-          <filter id="kgStringGlow" x="-30%" y="-30%" width="160%" height="160%">
-            <feGaussianBlur stdDeviation="3.5" result="blur"/>
-            <feMerge>
-              <feMergeNode in="blur"/>
-              <feMergeNode in="blur"/>
-              <feMergeNode in="SourceGraphic"/>
-            </feMerge>
-          </filter>
-        </defs>
-        <text x="20" y="16" font-size="10" font-weight="700" fill="#71717a">SOURCES &amp; ENTITIES</text>
-        <text x="245" y="16" font-size="10" font-weight="700" fill="#71717a">POLICY CLAUSES</text>
-        <text x="470" y="16" font-size="10" font-weight="700" fill="#71717a">ATTRIBUTES</text>
-        <text x="695" y="16" font-size="10" font-weight="700" fill="#71717a">PROOF &amp; VERDICT</text>
-        ${edgesSvg}
-        ${nodesSvg}
-      </svg>
+    <div class="kg-canvas-wrap">
+      <div class="kg-svg-scroll">
+        <svg viewBox="0 0 ${svgW} ${svgH}" width="${Math.round(svgW * view.zoom)}" height="${Math.round(svgH * view.zoom)}" class="kg-svg" role="img" aria-label="Evidence Knowledge Graph">
+          <defs>
+            <filter id="kgStringGlow" x="-30%" y="-30%" width="160%" height="160%">
+              <feGaussianBlur stdDeviation="3.2" result="blur"/>
+              <feMerge>
+                <feMergeNode in="blur"/>
+                <feMergeNode in="SourceGraphic"/>
+              </feMerge>
+            </filter>
+          </defs>
+          <text x="20" y="18" font-size="10" font-weight="700" fill="#71717A">SOURCES &amp; ENTITIES</text>
+          <text x="248" y="18" font-size="10" font-weight="700" fill="#71717A">POLICY CLAUSES</text>
+          <text x="476" y="18" font-size="10" font-weight="700" fill="#71717A">ATTRIBUTES</text>
+          <text x="704" y="18" font-size="10" font-weight="700" fill="#71717A">PROOF &amp; VERDICT</text>
+          ${edgesSvg}
+          ${nodesSvg}
+        </svg>
+        ${visibleNodes.length === 0 ? `<div class="kg-empty-filter">All node groups are hidden. Click <strong>Show All</strong> or <strong>Reset</strong>.</div>` : ""}
+      </div>
+      ${legendHtml}
     </div>
-    <details class="bulk-details">
+    <details class="bulk-details" style="margin-top:12px;">
       <summary>Inspect All ${kg.edge_count} Verified Graph Edges</summary>
       <ul style="margin:8px 0 0;padding-left:18px;font-size:12px;" class="mono">
         ${kg.edges.map((e) => `<li>${escapeHtml(e.source)} <strong>${escapeHtml(e.relation)}</strong> ${escapeHtml(e.target)}</li>`).join("")}
@@ -2642,6 +3319,25 @@ function renderLibraryDocuments() {
   const grid = document.getElementById("library-doc-grid");
   if (!badge || !emptyEl || !grid) return;
 
+  const allDocs = libraryState.documents || [];
+  let extractedCount = 0;
+  let reviewCount = 0;
+  let failedCount = 0;
+  allDocs.forEach((doc) => {
+    const st = doc.extraction_status || "pending";
+    if (st === "success") extractedCount += 1;
+    else if (st === "needs_review" || st === "partial") reviewCount += 1;
+    else if (st === "failed") failedCount += 1;
+  });
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = val;
+  };
+  setTxt("lib-stat-total", libraryState.total);
+  setTxt("lib-stat-extracted", extractedCount);
+  setTxt("lib-stat-review", reviewCount);
+  setTxt("lib-stat-failed", failedCount);
+
   badge.textContent = `${libraryState.total} Document${libraryState.total === 1 ? "" : "s"}`;
 
   if (libraryState.total === 0) {
@@ -2651,19 +3347,30 @@ function renderLibraryDocuments() {
   }
   emptyEl.classList.add("hidden");
 
-  if (!libraryState.documents.length) {
-    grid.innerHTML = `<div class="card empty-state"><p class="help-text">No documents match your current search or category filter.</p></div>`;
+  const statusFilter = document.getElementById("library-filter-status")?.value || "all";
+  const typeFilter = document.getElementById("library-filter-type")?.value || "all";
+  const visibleDocs = allDocs.filter((doc) => {
+    const st = doc.extraction_status || "pending";
+    if (statusFilter !== "all" && st !== statusFilter) return false;
+    if (typeFilter !== "all" && String(doc.file_type || "").toUpperCase() !== typeFilter.toUpperCase()) return false;
+    return true;
+  });
+
+  if (!visibleDocs.length) {
+    grid.innerHTML = `<div class="card empty-state"><p class="help-text">No documents match your current search, category, status, or file-type filter.</p></div>`;
     return;
   }
 
-  grid.innerHTML = libraryState.documents
+  grid.innerHTML = visibleDocs
     .map((doc) => {
       const extStatus = doc.extraction_status || "pending";
       const extBadgeClass =
         extStatus === "success"
-          ? "status-live"
+          ? "status-eligible"
           : extStatus === "failed"
-          ? "status-failed"
+          ? "status-ineligible"
+          : extStatus === "needs_review" || extStatus === "partial"
+          ? "status-insufficient"
           : "status-neutral";
       const extLabel =
         extStatus === "success"
@@ -2676,25 +3383,31 @@ function renderLibraryDocuments() {
           ? "Failed"
           : "Pending";
       const showRetry = extStatus === "needs_review" || extStatus === "partial" || extStatus === "failed";
+      const details = doc.extraction_details || {};
+      const ocrChip =
+        details.ocr_confidence !== null && details.ocr_confidence !== undefined
+          ? `<span class="ws-fmt-chip mono">OCR ${(details.ocr_confidence * 100).toFixed(0)}%</span>`
+          : "";
       const detectedHint =
         doc.detected_category && doc.detected_category !== doc.category
-          ? `<span class="help-text">Detected: ${escapeHtml(doc.detected_category)}</span>`
+          ? `<span class="lib-detected-hint">Detected: ${escapeHtml(doc.detected_category)}</span>`
           : "";
       return `
-    <article class="lib-doc-card" data-doc-id="${doc.id}">
+    <article class="lib-doc-card lib-card-${extStatus === "success" ? "ok" : extStatus === "failed" ? "fail" : extStatus === "needs_review" || extStatus === "partial" ? "warn" : "neutral"}" data-doc-id="${doc.id}">
       <div class="lib-doc-head">
         <div class="lib-doc-id-row">
           <span class="doc-id-tag">${escapeHtml(doc.doc_code)}</span>
           <span class="badge badge-neutral mono">${escapeHtml(doc.file_type)}</span>
+          ${ocrChip}
         </div>
-        <div style="display:flex;gap:6px;align-items:center;">
-          <span class="status-pill ${extBadgeClass}">${extLabel}</span>
-          <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
-        </div>
+        <span class="status-pill ${extBadgeClass}">${extLabel}</span>
       </div>
       <h4 class="lib-doc-title" title="${escapeHtml(doc.name)}">${escapeHtml(doc.name)}</h4>
       <div class="lib-doc-meta">
-        <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
+        <div class="lib-doc-cat-row">
+          <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
+          <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
+        </div>
         ${detectedHint}
         <span class="help-text mono">${formatBytes(doc.size_bytes)} &bull; ${formatLibDate(doc.created_at)}</span>
       </div>
@@ -2857,21 +3570,33 @@ window.previewLibraryDoc = function (docId) {
     ? `<div class="validation-msg" style="margin:10px 0;">${reviewReasons.map((r) => `<div>&bull; ${escapeHtml(r)}</div>`).join("")}</div>`
     : "";
   const traceBlock = traces.length
-    ? `<details style="margin:10px 0;"><summary class="help-text"><strong>Page-Level Evidence Traces (${traces.length})</strong></summary><ul class="help-text" style="padding-left:16px;">${traces
-        .map(
-          (t) =>
-            `<li><span class="mono">p.${t.page_number || 1}</span> <strong>${escapeHtml(t.field_name)}</strong>: ${escapeHtml(String(t.field_value))} (${escapeHtml(t.validation_status)})</li>`
-        )
-        .join("")}</ul></details>`
+    ? `<div class="lib-trace-box">
+        <div class="lib-trace-head"><strong>Page-Level Evidence Traces (${traces.length})</strong></div>
+        <ul class="lib-trace-list">${traces
+          .map(
+            (t) =>
+              `<li><span class="ws-fmt-chip mono">p.${t.page_number || 1}</span> <strong>${escapeHtml(t.field_name)}</strong>: <span class="mono">${escapeHtml(String(t.field_value))}</span> <span class="status-pill ${t.validation_status === "valid" ? "status-eligible" : "status-insufficient"}">${escapeHtml(t.validation_status)}</span></li>`
+          )
+          .join("")}</ul>
+      </div>`
     : "";
 
+  const metaItems = [
+    ["Category", doc.category],
+    ["Type / Size", `${doc.file_type} • ${formatBytes(doc.size_bytes)}`],
+    ["Verification", doc.verification_status || "unverified"],
+    ["Method", details.extraction_method || "n/a"],
+  ];
+  if (details.ocr_confidence !== null && details.ocr_confidence !== undefined) {
+    metaItems.push(["OCR Confidence", `${(details.ocr_confidence * 100).toFixed(0)}%`]);
+  }
+  if (details.page_count) {
+    metaItems.push(["Pages", String(details.page_count)]);
+  }
+
   body.innerHTML = `
-    <div class="lib-preview-meta">
-      <span class="badge badge-indigo">${escapeHtml(doc.category)}</span>
-      <span class="badge badge-neutral mono">${escapeHtml(doc.file_type)} &bull; ${formatBytes(doc.size_bytes)}</span>
-      <span class="status-pill status-neutral">${escapeHtml(doc.verification_status)}</span>
-      <span class="badge badge-neutral mono">Method: ${escapeHtml(details.extraction_method || "n/a")}</span>
-      ${ocrLine}
+    <div class="lib-preview-meta-grid">
+      ${metaItems.map(([k, v]) => `<div class="lib-pm-cell"><span>${escapeHtml(k)}</span><strong class="mono">${escapeHtml(v)}</strong></div>`).join("")}
     </div>
     ${reviewBlock}
     <div class="lib-preview-viewer">${mediaPreview}</div>
@@ -2890,27 +3615,49 @@ window.previewLibraryDoc = function (docId) {
   openPanel("library-preview-drawer");
 };
 
+let _libActionInFlight = false;
 window.retryLibraryExtraction = async function (docId) {
-  const res = await fetch(`/api/library/documents/${docId}/retry-extraction`, { method: "POST" });
-  if (res.ok) {
+  if (_libActionInFlight) return;
+  _libActionInFlight = true;
+  try {
+    const res = await fetch(`/api/library/documents/${docId}/retry-extraction`, { method: "POST" });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Retry extraction failed."), "error");
+      return;
+    }
+    setLibraryFeedback("Extraction retried successfully.", "success");
     await loadLibraryView();
     if (document.getElementById("library-preview-drawer")?.classList.contains("open")) {
       window.previewLibraryDoc(docId);
     }
+  } catch {
+    setLibraryFeedback("Network error while retrying extraction.", "error");
+  } finally {
+    _libActionInFlight = false;
   }
 };
 
 window.saveLibraryExtractedText = async function (docId) {
   const ta = document.getElementById("lib-extracted-text-edit");
-  if (!ta) return;
-  const res = await fetch(`/api/library/documents/${docId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ extracted_text: ta.value }),
-  });
-  if (res.ok) {
+  if (!ta || _libActionInFlight) return;
+  _libActionInFlight = true;
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extracted_text: ta.value }),
+    });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to save attachment text."), "error");
+      return;
+    }
+    setLibraryFeedback("Attachment text saved.", "success");
     await loadLibraryView();
     window.previewLibraryDoc(docId);
+  } catch {
+    setLibraryFeedback("Network error while saving attachment text.", "error");
+  } finally {
+    _libActionInFlight = false;
   }
 };
 
@@ -2923,12 +3670,21 @@ window.renameLibraryDoc = async function (docId) {
   if (!doc) return;
   const nextName = prompt("Enter new document name:", doc.name);
   if (!nextName || !nextName.trim() || nextName.trim() === doc.name) return;
-  const res = await fetch(`/api/library/documents/${docId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: nextName.trim() }),
-  });
-  if (res.ok) await loadLibraryView();
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nextName.trim() }),
+    });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to rename document."), "error");
+      return;
+    }
+    setLibraryFeedback(`Renamed to "${nextName.trim()}".`, "success");
+    await loadLibraryView();
+  } catch {
+    setLibraryFeedback("Network error while renaming document.", "error");
+  }
 };
 
 window.recategorizeLibraryDoc = async function (docId) {
@@ -2937,22 +3693,38 @@ window.recategorizeLibraryDoc = async function (docId) {
   const hint = libraryState.categories.join(", ");
   const nextCat = prompt(`Enter new category for "${doc.name}"\n(${hint}):`, doc.category);
   if (!nextCat || !nextCat.trim() || nextCat.trim() === doc.category) return;
-  const res = await fetch(`/api/library/documents/${docId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ category: nextCat.trim() }),
-  });
-  if (res.ok) await loadLibraryView();
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category: nextCat.trim() }),
+    });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to update category."), "error");
+      return;
+    }
+    setLibraryFeedback(`Updated category to "${nextCat.trim()}".`, "success");
+    await loadLibraryView();
+  } catch {
+    setLibraryFeedback("Network error while updating category.", "error");
+  }
 };
 
 window.deleteLibraryDoc = async function (docId) {
   const doc = libraryState.documents.find((d) => d.id === docId);
   if (!doc) return;
   if (!confirm(`Delete "${doc.name}" (${doc.doc_code}) from your Document Library?`)) return;
-  const res = await fetch(`/api/library/documents/${docId}`, { method: "DELETE" });
-  if (res.ok) {
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, { method: "DELETE" });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to delete document."), "error");
+      return;
+    }
     libraryState.selectedForCase.delete(doc.id);
+    setLibraryFeedback(`Deleted "${doc.name}".`, "success");
     await loadLibraryView();
+  } catch {
+    setLibraryFeedback("Network error while deleting document.", "error");
   }
 };
 
@@ -3134,3 +3906,114 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "Escape") closeAllCustomSelects();
   });
 });
+
+
+// --- Step 5A Shared Helpers: Error Parsing, Library Feedback & Workspace Ingestion ---
+async function parseApiError(res, fallback) {
+  const statusMap = {
+    400: "Invalid request.",
+    401: "Authentication required. Please sign in.",
+    403: "Insufficient permissions for this action.",
+    404: "Requested resource was not found.",
+    409: "Conflict: duplicate or already existing item.",
+    413: "File exceeds the maximum allowed upload size (10 MB).",
+    422: "Validation error. Check the submitted fields.",
+    429: "Rate limit exceeded. Please wait and try again.",
+    500: "Server error. Please try again later.",
+  };
+  try {
+    const data = await res.json();
+    if (typeof data?.detail === "string" && data.detail.trim()) return data.detail;
+  } catch {
+    // Non-JSON error body
+  }
+  return statusMap[res.status] || fallback || `Request failed (${res.status}).`;
+}
+
+function setLibraryFeedback(message, kind = "info") {
+  const el = document.getElementById("library-feedback-banner");
+  if (!el) return;
+  el.classList.remove("hidden");
+  el.style.color = kind === "error" ? "#fca5a5" : kind === "success" ? "#6ee7b7" : "var(--text-secondary)";
+  el.textContent = message;
+}
+
+let _wsUploadInFlight = false;
+async function handleWorkspaceFileUpload(file) {
+  const ext = "." + (file.name.split(".").pop() || "").toLowerCase();
+  if (ext === ".json" || ext === ".txt") {
+    const reader = new FileReader();
+    reader.onload = () => {
+      parseBulkDocuments(String(reader.result));
+      setWorkspaceUploadStatus(`Imported text records from ${file.name} (${ext.toUpperCase().slice(1)}).`, "success");
+    };
+    reader.onerror = () => {
+      setWorkspaceUploadStatus(`Could not read ${file.name}.`, "error");
+    };
+    reader.readAsText(file);
+    return;
+  }
+
+  const allowedBinary = [".pdf", ".docx", ".png", ".jpg", ".jpeg"];
+  if (!allowedBinary.includes(ext)) {
+    setWorkspaceUploadStatus(`Unsupported file format "${ext}". Use PDF, DOCX, PNG, JPG, JPEG, JSON, or TXT.`, "error");
+    return;
+  }
+  if (file.size <= 0 || file.size > LIBRARY_MAX_BYTES) {
+    setWorkspaceUploadStatus(
+      file.size <= 0 ? "Uploaded file is empty." : "File exceeds the 10 MB upload limit.",
+      "error"
+    );
+    return;
+  }
+  if (state.documents.length >= 30) {
+    setWorkspaceUploadStatus("Maximum 30 documents allowed per case.", "error");
+    return;
+  }
+  if (_wsUploadInFlight) return;
+  _wsUploadInFlight = true;
+  setWorkspaceUploadStatus(`Uploading & extracting ${file.name}...`, "info");
+
+  try {
+    const b64 = await fileToBase64(file);
+    const nextId = `D${state.documents.length + 1}`;
+    const res = await fetch("/api/library/workspace/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ doc_id: nextId, filename: file.name, content_base64: b64 }),
+    });
+    if (!res.ok) {
+      const msg = await parseApiError(res, "Document ingestion failed.");
+      setWorkspaceUploadStatus(msg, "error");
+      return;
+    }
+    const ingested = await res.json();
+    const docText = ingested.extracted_summary_for_case || ingested.full_text || `Uploaded ${ingested.file_type}: ${file.name}`;
+    ensureDocMetaMap()[ingested.doc_id] = {
+      filename: file.name,
+      file_type: ingested.file_type,
+      extraction_status: ingested.extraction_status,
+      extraction_method: ingested.extraction_method,
+      ocr_confidence: ingested.ocr_confidence,
+      page_count: ingested.page_count,
+      review_reasons: ingested.review_reasons || [],
+    };
+    state.documents.push({ id: ingested.doc_id, text: docText });
+    renderDocList();
+    const ocrNote = ingested.ocr_confidence != null ? ` • OCR ${(ingested.ocr_confidence * 100).toFixed(0)}%` : "";
+    const tone =
+      ingested.extraction_status === "failed"
+        ? "error"
+        : ingested.extraction_status === "needs_review" || ingested.extraction_status === "partial"
+        ? "warn"
+        : "success";
+    setWorkspaceUploadStatus(
+      `Added ${ingested.doc_id} from ${file.name} — status: ${ingested.extraction_status}${ocrNote}.`,
+      tone
+    );
+  } catch {
+    setWorkspaceUploadStatus("Network error during document ingestion.", "error");
+  } finally {
+    _wsUploadInFlight = false;
+  }
+}

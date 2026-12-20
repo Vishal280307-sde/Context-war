@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+import logging
 import os
+import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .assistant import ask_assistant
@@ -26,7 +30,16 @@ from .extractor import get_llm_provider_diagnostics
 from .knowledge_graph import build_knowledge_graph
 from .library_routes import library_router
 from .mutation_engine import run_mutation_suite
-from .observability import get_observability_metrics, new_request_id
+from .observability import (
+    classify_failure,
+    emit_operational_alert,
+    get_observability_metrics,
+    get_storage_diagnostics,
+    increment_in_flight,
+    new_request_id,
+    record_http_metric,
+    resolve_request_id,
+)
 from .pipeline import run_context_war, run_full_pipeline
 from .replay import compare_runs, list_case_runs, replay_decision_run, save_decision_run
 from .schemas import (
@@ -40,7 +53,16 @@ from .schemas import (
     ScoreResult,
 )
 from .scorer import score_submission
-from .security_config import is_development, verify_secret_header
+from .db import initialize_database
+from .security_config import (
+    get_allowed_cors_origins,
+    is_development,
+    should_enable_hsts,
+    should_enforce_strict_startup,
+    validate_production_security_config,
+    validate_production_startup_fatal,
+    verify_secret_header,
+)
 from .storage import (
     get_case_by_case_id,
     get_case_by_id,
@@ -50,59 +72,201 @@ from .storage import (
 from .uncertainty import build_uncertainty_report
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+_SEC_LOGGER = logging.getLogger("context_war.security")
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    initialize_database()
+    fatal_errors = validate_production_startup_fatal()
+    if fatal_errors and should_enforce_strict_startup():
+        joined = "; ".join(fatal_errors)
+        _SEC_LOGGER.error("security_startup_blocked: %s", joined)
+        raise RuntimeError(f"Production security configuration invalid: {joined}")
+    for msg in validate_production_security_config():
+        _SEC_LOGGER.warning("security_config_warning: %s", msg)
+    yield
+
 
 app = FastAPI(
     title="Context War — Evidence & Decision Intelligence Platform",
     description="Hybrid AI + deterministic three-valued logic & exact minimum set-cover engine.",
     version="1.0.0",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
+    allow_origins=get_allowed_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
 app.include_router(auth_router)
 app.include_router(library_router)
 
-_RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: OrderedDict[str, list[float]] = OrderedDict()
+_MAX_RATE_BUCKET_KEYS = int(os.getenv("CONTEXT_WAR_MAX_RATE_KEYS", "2048"))
+_RATE_WINDOW_S = 60.0
+
+# CSP compatible with existing vanilla SPA (inline handlers + Google Fonts documented in Step 6.3 report)
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: blob:; "
+    "frame-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+def _check_rate_limit(client_key: str, limit: int, now: float) -> bool:
+    """Thread-safe bounded sliding-window check; returns True if request is allowed."""
+    window_start = now - _RATE_WINDOW_S
+    with _RATE_LOCK:
+        bucket = [t for t in _RATE_BUCKETS.get(client_key, []) if t >= window_start]
+        if len(bucket) >= limit:
+            _RATE_BUCKETS[client_key] = bucket
+            _RATE_BUCKETS.move_to_end(client_key)
+            return False
+        bucket.append(now)
+        _RATE_BUCKETS[client_key] = bucket
+        _RATE_BUCKETS.move_to_end(client_key)
+        while len(_RATE_BUCKETS) > _MAX_RATE_BUCKET_KEYS:
+            _RATE_BUCKETS.popitem(last=False)
+        return True
+
+
+def _is_csrf_origin_allowed(request: Request) -> bool:
+    """Defense-in-depth Origin check on state-changing cookie-authenticated API calls."""
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return True
+    if not request.cookies.get("cw_access_token"):
+        return True
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return True
+    allowed = set(get_allowed_cors_origins())
+    if origin in allowed:
+        return True
+    host = (request.headers.get("host") or "").strip().lower()
+    if host and origin.lower() in {f"http://{host}", f"https://{host}"}:
+        return True
+    return False
+
+
+def _apply_security_headers(response: Any) -> Any:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
+    if should_enable_hsts():
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 @app.middleware("http")
 async def rate_limit_and_safe_errors(request: Request, call_next: Any) -> Any:
-    """Sliding-window rate limiter on /api/* and safe error handling without secret leakage."""
+    """Bounded rate limiter, CSRF Origin check, X-Request-ID correlation, metrics, and security headers."""
+    req_id = resolve_request_id(request.headers.get("x-request-id"))
+    start = time.perf_counter()
+
+    def _finalize(resp: Any, err_cat: Optional[str] = None) -> Any:
+        dur_ms = (time.perf_counter() - start) * 1000.0
+        resp.headers.setdefault("X-Request-ID", req_id)
+        try:
+            record_http_metric(resp.status_code, dur_ms)
+            if resp.status_code >= 500:
+                emit_operational_alert(
+                    f"http_5xx:{request.url.path}",
+                    "error",
+                    f"HTTP {resp.status_code} ({err_cat or 'server_error'}) on {request.method} {request.url.path}.",
+                )
+        except Exception:
+            pass
+        return _apply_security_headers(resp)
+
     if request.url.path.startswith("/api/"):
+        if not _is_csrf_origin_allowed(request):
+            return _finalize(
+                JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-origin state-changing request rejected."},
+                ),
+                err_cat="csrf_rejected",
+            )
         limit = int(os.getenv("CONTEXT_WAR_RATE_LIMIT", "600"))
         if limit > 0:
             client_ip = request.client.host if request.client else "unknown"
-            now = time.time()
-            window_start = now - 60.0
-            bucket = [t for t in _RATE_BUCKETS[client_ip] if t >= window_start]
-            if len(bucket) >= limit:
-                _RATE_BUCKETS[client_ip] = bucket
-                return JSONResponse(
-                    status_code=429,
-                    content={"detail": "Rate limit exceeded. Please retry shortly."},
+            if not _check_rate_limit(client_ip, limit, time.time()):
+                return _finalize(
+                    JSONResponse(
+                        status_code=429,
+                        content={"detail": "Rate limit exceeded. Please retry shortly."},
+                        headers={"Retry-After": "60"},
+                    ),
+                    err_cat="rate_limited",
                 )
-            bucket.append(now)
-            _RATE_BUCKETS[client_ip] = bucket
+
+    increment_in_flight(1)
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        return _finalize(response)
     except HTTPException:
         raise
-    except Exception:
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Internal server error. Check structured logs via request ID."},
+    except Exception as exc:
+        return _finalize(
+            JSONResponse(
+                status_code=500,
+                content={"detail": f"Internal server error. Reference request ID: {req_id}."},
+            ),
+            err_cat=classify_failure(exc),
         )
+    finally:
+        increment_in_flight(-1)
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
+    """Lightweight liveness probe (no DB/OCR/LLM calls)."""
     return {"status": "ok", "service": "context-war"}
+
+
+@app.get("/ready")
+def ready() -> JSONResponse:
+    """Lightweight readiness probe checking SQLite accessibility, storage writability & fatal config."""
+    import tempfile
+
+    from .db import get_db_diagnostics, get_db_path
+
+    db_diag = get_db_diagnostics(deep_integrity=False)
+    fatal_cfg = validate_production_startup_fatal() if should_enforce_strict_startup() else []
+
+    storage_writable = False
+    try:
+        data_dir = get_db_path().parent
+        data_dir.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=str(data_dir), prefix=".ready_", delete=True):
+            storage_writable = True
+    except OSError:
+        storage_writable = False
+
+    is_ready = bool(db_diag.get("accessible")) and storage_writable and not fatal_cfg
+    payload = {
+        "status": "ready" if is_ready else "not_ready",
+        "database_accessible": bool(db_diag.get("accessible")),
+        "storage_writable": storage_writable,
+        "config_valid": not fatal_cfg,
+    }
+    return JSONResponse(status_code=200 if is_ready else 503, content=payload)
 
 
 @app.post("/api/context-war", response_model=ContextWarResponse)
@@ -322,15 +486,45 @@ def observability_metrics_endpoint() -> dict[str, Any]:
 @app.get("/api/observability/health")
 def observability_health_endpoint() -> dict[str, Any]:
     """Detailed health check for deterministic engine, storage, OCR, and LLM providers."""
+    from .db import get_db_diagnostics
+
     llm_diag = get_llm_provider_diagnostics()
+    db_diag = get_db_diagnostics(deep_integrity=False)
+    overall = "ok" if db_diag.get("accessible") else "degraded"
     return {
-        "status": "ok",
+        "status": overall,
         "deterministic_engine": "ready",
-        "sqlite_storage": "ready",
+        "sqlite_storage": "ready" if db_diag.get("accessible") else "error",
+        "database_diagnostics": {
+            "schema_version": db_diag.get("schema_version"),
+            "journal_mode": db_diag.get("journal_mode"),
+            "foreign_keys": db_diag.get("foreign_keys"),
+            "busy_timeout_ms": db_diag.get("busy_timeout_ms"),
+        },
+        "storage": get_storage_diagnostics(),
         "ocr_engine": "rapidocr_onnxruntime",
         "llm_extractor": llm_diag["active_provider"],
         "llm_diagnostics": llm_diag,
     }
+
+
+BENCHMARK_REPORT_PATH = Path(__file__).resolve().parent.parent / "docs" / "benchmark_report.json"
+
+
+@app.get("/api/benchmark/report")
+def get_benchmark_report_endpoint() -> dict[str, Any]:
+    """Read-only endpoint returning the actual measured Step 4 benchmark report (public, no secrets)."""
+    import json
+
+    if not BENCHMARK_REPORT_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Benchmark report not found.")
+    try:
+        data = json.loads(BENCHMARK_REPORT_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(status_code=500, detail="Benchmark report is unreadable or malformed.")
+    if not isinstance(data, dict) or "splits" not in data or "dataset_hash" not in data:
+        raise HTTPException(status_code=500, detail="Benchmark report failed schema validation.")
+    return data
 
 
 @app.post("/api/analyze", response_model=FullAnalysisResponse)
@@ -445,9 +639,36 @@ def get_asha_nexa_demo() -> dict[str, Any]:
     }
 
 
+_ASSET_HASH_CACHE: dict[str, tuple[int, int, str]] = {}
+
+
+def _get_asset_version(filename: str) -> str:
+    """Return a short content hash for cache-busting, cached by (mtime_ns, size)."""
+    path = FRONTEND_DIR / filename
+    try:
+        st = path.stat()
+    except OSError:
+        return "1"
+    sig = (st.st_mtime_ns, st.st_size)
+    cached = _ASSET_HASH_CACHE.get(filename)
+    if cached and cached[0] == sig[0] and cached[1] == sig[1]:
+        return cached[2]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:10]
+    _ASSET_HASH_CACHE[filename] = (sig[0], sig[1], digest)
+    return digest
+
+
 if FRONTEND_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
-    @app.get("/")
-    def serve_index() -> FileResponse:
-        return FileResponse(str(FRONTEND_DIR / "index.html"))
+    @app.get("/", response_class=HTMLResponse)
+    def serve_index() -> HTMLResponse:
+        html = (FRONTEND_DIR / "index.html").read_text(encoding="utf-8")
+        css_ver = _get_asset_version("styles.css")
+        js_ver = _get_asset_version("app.js")
+        html = html.replace('href="/static/styles.css"', f'href="/static/styles.css?v={css_ver}"')
+        html = html.replace('src="/static/app.js"', f'src="/static/app.js?v={js_ver}"')
+        return HTMLResponse(
+            content=html,
+            headers={"Cache-Control": "no-cache"},
+        )
