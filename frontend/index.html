@@ -503,16 +503,17 @@
 
             <div class="divider"></div>
             <details class="bulk-details">
-              <summary>Bulk Input or Upload JSON</summary>
-              <p class="help-text">Paste lines as <code>D1: text...</code> or a JSON array <code>[{"id":"D1","text":"..."}]</code>, or upload a <code>.json</code> file.</p>
+              <summary>Bulk Input or Upload Document (PDF / DOCX / Image / JSON / TXT)</summary>
+              <p class="help-text">Paste lines as <code>D1: text...</code> or a JSON array <code>[{"id":"D1","text":"..."}]</code>, or upload a <code>.pdf</code>, <code>.docx</code>, <code>.png</code>, <code>.jpg</code>, <code>.json</code>, or <code>.txt</code> file.</p>
               <textarea id="input-bulk-docs" rows="4" placeholder="D1: Meridian Tech requires CGPA >= 7.0 and zero active backlogs.&#10;D2: Rohan Kulkarni has a CGPA of 7.8."></textarea>
               <div class="bulk-actions">
                 <button id="btn-parse-bulk" class="btn btn-sm btn-ghost">Import Records</button>
-                <label class="btn btn-sm btn-ghost file-label">
-                  Upload JSON
-                  <input id="input-file-upload" type="file" accept=".json,.txt" hidden />
+                <label id="label-ws-file-upload" class="btn btn-sm btn-ghost file-label">
+                  Upload File
+                  <input id="input-file-upload" type="file" accept=".json,.txt,.pdf,.docx,.png,.jpg,.jpeg" hidden />
                 </label>
               </div>
+              <p id="workspace-upload-status" class="help-text" style="margin-top:6px;"></p>
             </details>
 
             <div class="divider"></div>
@@ -639,6 +640,7 @@
             <button id="btn-lib-empty-upload" type="button" class="btn btn-primary">Upload Documents</button>
           </div>
 
+          <div id="library-feedback-banner" class="help-text hidden" role="status" style="margin-bottom:12px;"></div>
           <div id="library-doc-grid" class="library-doc-grid"></div>
         </div>
       </section>
@@ -807,6 +809,18 @@
           </div>
           <div id="obs-metrics-box" class="help-text">Loading real telemetry metrics...</div>
           <div id="mutation-results-box" class="score-result-box hidden"></div>
+        </div>
+
+        <!-- Read-Only Measured Benchmark Report -->
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3>Synthetic Benchmark Report</h3>
+              <span class="help-text">Actual measured results from <code>docs/benchmark_report.json</code> (synthetic cases, not real-world accuracy)</span>
+            </div>
+            <button id="btn-refresh-benchmark" type="button" class="btn btn-sm btn-ghost">Refresh Report</button>
+          </div>
+          <div id="benchmark-report-box" class="help-text">Loading benchmark report...</div>
         </div>
       </section>
       </main>

@@ -40,7 +40,7 @@ from .schemas import (
     ScoreResult,
 )
 from .scorer import score_submission
-from .security_config import is_development, verify_secret_header
+from .security_config import get_allowed_cors_origins, is_development, verify_secret_header
 from .storage import (
     get_case_by_case_id,
     get_case_by_id,
@@ -59,9 +59,9 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=False,
-    allow_methods=["*"],
+    allow_origins=get_allowed_cors_origins(),
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -331,6 +331,25 @@ def observability_health_endpoint() -> dict[str, Any]:
         "llm_extractor": llm_diag["active_provider"],
         "llm_diagnostics": llm_diag,
     }
+
+
+BENCHMARK_REPORT_PATH = Path(__file__).resolve().parent.parent / "docs" / "benchmark_report.json"
+
+
+@app.get("/api/benchmark/report")
+def get_benchmark_report_endpoint() -> dict[str, Any]:
+    """Read-only endpoint returning the actual measured Step 4 benchmark report (public, no secrets)."""
+    import json
+
+    if not BENCHMARK_REPORT_PATH.is_file():
+        raise HTTPException(status_code=404, detail="Benchmark report not found.")
+    try:
+        data = json.loads(BENCHMARK_REPORT_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise HTTPException(status_code=500, detail="Benchmark report is unreadable or malformed.")
+    if not isinstance(data, dict) or "splits" not in data or "dataset_hash" not in data:
+        raise HTTPException(status_code=500, detail="Benchmark report failed schema validation.")
+    return data
 
 
 @app.post("/api/analyze", response_model=FullAnalysisResponse)

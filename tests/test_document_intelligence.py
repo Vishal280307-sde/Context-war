@@ -367,9 +367,32 @@ def test_synthetic_corpus_ground_truth_benchmark_and_library_integration():
     assert cls_correct == len(corpus)
     assert trace_present == 3
 
-    # Integration with /api/library/workspace/ingest
+    # Integration with /api/library/workspace/ingest (must require authentication)
+    anon_ws = client.post(
+        "/api/library/workspace/ingest",
+        json={
+            "doc_id": "WS-1",
+            "filename": "policy_table.docx",
+            "content_base64": base64.b64encode(corpus[1][1]).decode(),
+        },
+    )
+    assert anon_ws.status_code == 401
+
+    email = f"ws_{secrets.token_hex(4)}@example.edu"
+    reg = client.post(
+        "/api/auth/individual/register",
+        json={
+            "full_name": "WS Student",
+            "email": email,
+            "password": "StrongPass123!",
+            "confirm_password": "StrongPass123!",
+        },
+    )
+    client.post("/api/auth/verify-email", json={"token": reg.json()["dev_verification_token"]})
+    tok = client.post("/api/auth/login", json={"email": email, "password": "StrongPass123!"}).json()["access_token"]
     ws_res = client.post(
         "/api/library/workspace/ingest",
+        headers={"Authorization": f"Bearer {tok}"},
         json={
             "doc_id": "WS-1",
             "filename": "policy_table.docx",

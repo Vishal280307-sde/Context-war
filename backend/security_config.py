@@ -85,3 +85,24 @@ def validate_production_security_config() -> list[str]:
     if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_ADMIN_TOKEN")):
         warnings.append("CONTEXT_WAR_ADMIN_TOKEN is missing or unsafe; admin org verification will fail closed.")
     return warnings
+
+
+def get_allowed_cors_origins() -> list[str]:
+    """Parse comma-separated CONTEXT_WAR_ALLOWED_ORIGINS safely.
+
+    In development, defaults to local localhost origins.
+    In production, never silently falls back to wildcard '*'.
+    """
+    raw = (os.getenv("CONTEXT_WAR_ALLOWED_ORIGINS") or "").strip()
+    if raw:
+        origins: list[str] = []
+        for item in raw.split(","):
+            origin = item.strip().rstrip("/")
+            if not origin or origin == "*":
+                continue
+            if origin.startswith("http://") or origin.startswith("https://"):
+                origins.append(origin)
+        return origins
+    if is_development():
+        return ["http://127.0.0.1:8000", "http://localhost:8000"]
+    return []

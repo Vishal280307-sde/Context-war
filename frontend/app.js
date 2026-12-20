@@ -135,7 +135,10 @@ function switchView(viewName) {
   if (viewName === "dashboard") loadDashboard();
   if (viewName === "library") loadLibraryView();
   if (viewName === "demo" && !state.demoData) initDemo();
-  if (viewName === "scorer") loadObservabilityMetrics();
+  if (viewName === "scorer") {
+    loadObservabilityMetrics();
+    loadBenchmarkReport();
+  }
   if (viewName === "account") renderAccountPortal();
 }
 
@@ -955,7 +958,18 @@ function renderDnaTab(tab) {
   if (tab === "replay") {
     container.innerHTML = `<p class="help-text">Loading Decision History...</p>`;
     fetch(`/api/context-war/${encodeURIComponent(dna.case_id)}/history`)
-      .then((r) => r.json())
+      .then(async (r) => {
+        if (!r.ok) {
+          const msg = await parseApiError(
+            r,
+            r.status === 401
+              ? "Audit authorization is required to view historical runs in this environment."
+              : "Unable to load decision history."
+          );
+          throw new Error(msg);
+        }
+        return r.json();
+      })
       .then((hist) => {
         const runs = hist.runs || [];
         container.innerHTML = `
@@ -968,6 +982,11 @@ function renderDnaTab(tab) {
               </tbody>
             </table>
           </div>`;
+      })
+      .catch((err) => {
+        container.innerHTML = `
+          <div class="validation-msg" role="alert">${escapeHtml(err.message || "Failed to load decision history.")}</div>
+          <button type="button" class="btn btn-sm btn-ghost" style="margin-top:8px;" onclick="renderDnaTab('replay')">Retry</button>`;
       });
     return;
   }
@@ -1552,15 +1571,80 @@ async function runDemoEngine(expected = null) {
 }
 
 window.triggerReplay = async function (requestId) {
-  const res = await fetch(`/api/context-war/runs/${encodeURIComponent(requestId)}/replay`, { method: "POST" });
-  if (!res.ok) return;
-  const data = await res.json();
   const box = document.getElementById("replay-diff-box");
-  if (box) {
-    box.classList.remove("hidden");
-    box.innerHTML = `<strong>Replay ${escapeHtml(data.replayed_request_id)}</strong>: ${escapeHtml(data.replay_note)} Verdict: <strong>${data.replayed_decision.toUpperCase()}</strong> [${data.replayed_evidence.join(", ")}] (Matches Original: ${data.matches_original ? "YES" : "NO"})`;
+  try {
+    const res = await fetch(`/api/context-war/runs/${encodeURIComponent(requestId)}/replay`, { method: "POST" });
+    if (!res.ok) {
+      const msg = await parseApiError(
+        res,
+        res.status === 401
+          ? "Audit authorization is required to replay runs."
+          : "Replay failed."
+      );
+      if (box) {
+        box.classList.remove("hidden");
+        box.innerHTML = `<span class="validation-msg">${escapeHtml(msg)}</span>`;
+      }
+      return;
+    }
+    const data = await res.json();
+    if (box) {
+      box.classList.remove("hidden");
+      box.innerHTML = `<strong>Replay ${escapeHtml(data.replayed_request_id)}</strong>: ${escapeHtml(data.replay_note)} Verdict: <strong>${data.replayed_decision.toUpperCase()}</strong> [${data.replayed_evidence.join(", ")}] (Matches Original: ${data.matches_original ? "YES" : "NO"})`;
+    }
+  } catch {
+    if (box) {
+      box.classList.remove("hidden");
+      box.innerHTML = `<span class="validation-msg">Network error while replaying run.</span>`;
+    }
   }
 };
+
+async function loadBenchmarkReport() {
+  const box = document.getElementById("benchmark-report-box");
+  if (!box) return;
+  box.textContent = "Loading benchmark report...";
+  try {
+    const res = await fetch("/api/benchmark/report");
+    if (!res.ok) {
+      const msg = await parseApiError(res, "Benchmark report is unavailable.");
+      box.innerHTML = `<span class="validation-msg">${escapeHtml(msg)}</span>`;
+      return;
+    }
+    const data = await res.json();
+    const splits = data.splits || {};
+    const adv = data.adversarial || {};
+    const rows = ["development", "validation", "held_out"]
+      .filter((k) => splits[k])
+      .map((k) => {
+        const s = splits[k];
+        return `<tr>
+          <td class="mono">${escapeHtml(k)}</td>
+          <td class="mono">${s.total_cases}</td>
+          <td class="mono">${(s.overall_accuracy * 100).toFixed(1)}%</td>
+          <td class="mono">${Number(s.macro_f1).toFixed(3)}</td>
+          <td class="mono">${s.false_eligible_count}</td>
+          <td class="mono">${(s.proof_validity_rate * 100).toFixed(1)}%</td>
+          <td class="mono">${(s.proof_optimality_rate * 100).toFixed(1)}%</td>
+        </tr>`;
+      })
+      .join("");
+    box.innerHTML = `
+      <div class="help-text" style="margin-bottom:8px;">
+        Dataset v<span class="mono">${escapeHtml(data.dataset_version || "n/a")}</span> &bull;
+        Hash <code class="mono">${escapeHtml(String(data.dataset_hash || "").slice(0, 16))}…</code> &bull;
+        Adversarial Defended: <strong class="mono">${adv.defended_count ?? 0}/${adv.total_attacks ?? 0}</strong>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead><tr><th>Split</th><th>Cases</th><th>Accuracy</th><th>Macro F1</th><th>False Elig</th><th>Proof Valid</th><th>Optimal</th></tr></thead>
+          <tbody>${rows || `<tr><td colspan="7" class="empty-cell">No split data present.</td></tr>`}</tbody>
+        </table>
+      </div>`;
+  } catch {
+    box.innerHTML = `<span class="validation-msg">Network error loading benchmark report.</span>`;
+  }
+}
 
 async function loadObservabilityMetrics() {
   const box = document.getElementById("obs-metrics-box");
@@ -1718,10 +1802,11 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("input-file-upload").addEventListener("change", (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => parseBulkDocuments(String(reader.result));
-    reader.readAsText(file);
+    e.target.value = "";
+    handleWorkspaceFileUpload(file);
   });
+  const refreshBmBtn = document.getElementById("btn-refresh-benchmark");
+  if (refreshBmBtn) refreshBmBtn.addEventListener("click", loadBenchmarkReport);
   document.getElementById("btn-clear-case").addEventListener("click", () => {
     state.documents = [];
     state.analysis = null;
@@ -2007,95 +2092,124 @@ function setAuthFeedback(msg, isOk = false) {
   el.textContent = msg;
 }
 
+async function withSubmitLock(formEvent, fn) {
+  const form = formEvent?.target;
+  const btn = form?.querySelector ? form.querySelector('button[type="submit"], button') : null;
+  if (btn?.disabled) return;
+  const prevText = btn ? btn.textContent : "";
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Working...";
+  }
+  try {
+    await fn();
+  } catch (err) {
+    setAuthFeedback(err?.message || "Network error. Please retry.");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = prevText;
+    }
+  }
+}
+
 window.submitLogin = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/login", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      email: document.getElementById("auth-login-email").value,
-      password: document.getElementById("auth-login-pw").value,
-      account_type: state.authAudience,
-    }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: document.getElementById("auth-login-email").value,
+        password: document.getElementById("auth-login-pw").value,
+        account_type: state.authAudience,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Login failed (${res.status}).`);
+      return;
+    }
+    state.currentUser = data.user;
+    updateAuthNavbar();
+    loadDashboard();
+    switchView("account");
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Login failed.");
-    return;
-  }
-  state.currentUser = data.user;
-  updateAuthNavbar();
-  loadDashboard();
-  switchView("account");
 };
 
 window.submitIndividualRegister = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/individual/register", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      full_name: document.getElementById("reg-ind-name").value,
-      email: document.getElementById("reg-ind-email").value,
-      institution: document.getElementById("reg-ind-inst").value || null,
-      designation: document.getElementById("reg-ind-role").value || null,
-      password: document.getElementById("reg-ind-pw").value,
-      confirm_password: document.getElementById("reg-ind-pw2").value,
-    }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/individual/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        full_name: document.getElementById("reg-ind-name").value,
+        email: document.getElementById("reg-ind-email").value,
+        institution: document.getElementById("reg-ind-inst").value || null,
+        designation: document.getElementById("reg-ind-role").value || null,
+        password: document.getElementById("reg-ind-pw").value,
+        confirm_password: document.getElementById("reg-ind-pw2").value,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Registration failed (${res.status}).`);
+      return;
+    }
+    setAuthFeedback(
+      data.dev_verification_token
+        ? `Registered! Local verification token: ${data.dev_verification_token} — switch to Verify Email tab.`
+        : (data.message || "Registration successful. Check your email to verify your account."),
+      true
+    );
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Registration failed.");
-    return;
-  }
-  setAuthFeedback(
-    data.dev_verification_token
-      ? `Registered! Local verification token: ${data.dev_verification_token} — switch to Verify Email tab.`
-      : (data.message || "Registration successful. Check your email to verify your account."),
-    true
-  );
 };
 
 window.submitOrgRegister = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/organization/register", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      organization_name: document.getElementById("reg-org-name").value,
-      official_email: document.getElementById("reg-org-email").value,
-      organization_type: document.getElementById("reg-org-type").value,
-      administrator_name: document.getElementById("reg-org-admin").value,
-      contact_phone: document.getElementById("reg-org-phone").value || null,
-      password: document.getElementById("reg-org-pw").value,
-    }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/organization/register", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        organization_name: document.getElementById("reg-org-name").value,
+        official_email: document.getElementById("reg-org-email").value,
+        organization_type: document.getElementById("reg-org-type").value,
+        administrator_name: document.getElementById("reg-org-admin").value,
+        contact_phone: document.getElementById("reg-org-phone").value || null,
+        password: document.getElementById("reg-org-pw").value,
+      }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Organization registration failed (${res.status}).`);
+      return;
+    }
+    setAuthFeedback(
+      data.dev_verification_token
+        ? `Org status: ${data.organization_verification_status}. Email token: ${data.dev_verification_token}`
+        : `Org status: ${data.organization_verification_status}. ${data.message || "Check your email to verify."}`,
+      true
+    );
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Organization registration failed.");
-    return;
-  }
-  setAuthFeedback(
-    data.dev_verification_token
-      ? `Org status: ${data.organization_verification_status}. Email token: ${data.dev_verification_token}`
-      : `Org status: ${data.organization_verification_status}. ${data.message || "Check your email to verify."}`,
-    true
-  );
 };
 
 window.submitEmailVerify = async function (e) {
   e.preventDefault();
-  const res = await fetch("/api/auth/verify-email", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token: document.getElementById("verify-tok").value }),
+  await withSubmitLock(e, async () => {
+    const res = await fetch("/api/auth/verify-email", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: document.getElementById("verify-tok").value }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setAuthFeedback(data.detail || `Verification failed (${res.status}).`);
+      return;
+    }
+    setAuthFeedback("Email verified! You can now Sign In.", true);
   });
-  const data = await res.json();
-  if (!res.ok) {
-    setAuthFeedback(data.detail || "Verification failed.");
-    return;
-  }
-  setAuthFeedback("Email verified! You can now Sign In.", true);
 };
 
 window.submitResetReq = async function (e) {
@@ -2891,26 +3005,40 @@ window.previewLibraryDoc = function (docId) {
 };
 
 window.retryLibraryExtraction = async function (docId) {
-  const res = await fetch(`/api/library/documents/${docId}/retry-extraction`, { method: "POST" });
-  if (res.ok) {
+  try {
+    const res = await fetch(`/api/library/documents/${docId}/retry-extraction`, { method: "POST" });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Retry extraction failed."), "error");
+      return;
+    }
+    setLibraryFeedback("Extraction retried successfully.", "success");
     await loadLibraryView();
     if (document.getElementById("library-preview-drawer")?.classList.contains("open")) {
       window.previewLibraryDoc(docId);
     }
+  } catch {
+    setLibraryFeedback("Network error while retrying extraction.", "error");
   }
 };
 
 window.saveLibraryExtractedText = async function (docId) {
   const ta = document.getElementById("lib-extracted-text-edit");
   if (!ta) return;
-  const res = await fetch(`/api/library/documents/${docId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ extracted_text: ta.value }),
-  });
-  if (res.ok) {
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ extracted_text: ta.value }),
+    });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to save attachment text."), "error");
+      return;
+    }
+    setLibraryFeedback("Attachment text saved.", "success");
     await loadLibraryView();
     window.previewLibraryDoc(docId);
+  } catch {
+    setLibraryFeedback("Network error while saving attachment text.", "error");
   }
 };
 
@@ -2923,12 +3051,21 @@ window.renameLibraryDoc = async function (docId) {
   if (!doc) return;
   const nextName = prompt("Enter new document name:", doc.name);
   if (!nextName || !nextName.trim() || nextName.trim() === doc.name) return;
-  const res = await fetch(`/api/library/documents/${docId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name: nextName.trim() }),
-  });
-  if (res.ok) await loadLibraryView();
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: nextName.trim() }),
+    });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to rename document."), "error");
+      return;
+    }
+    setLibraryFeedback(`Renamed to "${nextName.trim()}".`, "success");
+    await loadLibraryView();
+  } catch {
+    setLibraryFeedback("Network error while renaming document.", "error");
+  }
 };
 
 window.recategorizeLibraryDoc = async function (docId) {
@@ -2937,22 +3074,38 @@ window.recategorizeLibraryDoc = async function (docId) {
   const hint = libraryState.categories.join(", ");
   const nextCat = prompt(`Enter new category for "${doc.name}"\n(${hint}):`, doc.category);
   if (!nextCat || !nextCat.trim() || nextCat.trim() === doc.category) return;
-  const res = await fetch(`/api/library/documents/${docId}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ category: nextCat.trim() }),
-  });
-  if (res.ok) await loadLibraryView();
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ category: nextCat.trim() }),
+    });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to update category."), "error");
+      return;
+    }
+    setLibraryFeedback(`Updated category to "${nextCat.trim()}".`, "success");
+    await loadLibraryView();
+  } catch {
+    setLibraryFeedback("Network error while updating category.", "error");
+  }
 };
 
 window.deleteLibraryDoc = async function (docId) {
   const doc = libraryState.documents.find((d) => d.id === docId);
   if (!doc) return;
   if (!confirm(`Delete "${doc.name}" (${doc.doc_code}) from your Document Library?`)) return;
-  const res = await fetch(`/api/library/documents/${docId}`, { method: "DELETE" });
-  if (res.ok) {
+  try {
+    const res = await fetch(`/api/library/documents/${docId}`, { method: "DELETE" });
+    if (!res.ok) {
+      setLibraryFeedback(await parseApiError(res, "Failed to delete document."), "error");
+      return;
+    }
     libraryState.selectedForCase.delete(doc.id);
+    setLibraryFeedback(`Deleted "${doc.name}".`, "success");
     await loadLibraryView();
+  } catch {
+    setLibraryFeedback("Network error while deleting document.", "error");
   }
 };
 
@@ -3134,3 +3287,121 @@ document.addEventListener("DOMContentLoaded", () => {
     if (e.key === "Escape") closeAllCustomSelects();
   });
 });
+
+
+// --- Step 5A Shared Helpers: Error Parsing, Library Feedback & Workspace Ingestion ---
+async function parseApiError(res, fallback) {
+  const statusMap = {
+    400: "Invalid request.",
+    401: "Authentication required. Please sign in.",
+    403: "Insufficient permissions for this action.",
+    404: "Requested resource was not found.",
+    409: "Conflict: duplicate or already existing item.",
+    413: "File exceeds the maximum allowed upload size (10 MB).",
+    422: "Validation error. Check the submitted fields.",
+    429: "Rate limit exceeded. Please wait and try again.",
+    500: "Server error. Please try again later.",
+  };
+  try {
+    const data = await res.json();
+    if (typeof data?.detail === "string" && data.detail.trim()) return data.detail;
+  } catch {
+    // Non-JSON error body
+  }
+  return statusMap[res.status] || fallback || `Request failed (${res.status}).`;
+}
+
+function setLibraryFeedback(message, kind = "info") {
+  const el = document.getElementById("library-feedback-banner");
+  if (!el) return;
+  el.classList.remove("hidden");
+  el.style.color = kind === "error" ? "#fca5a5" : kind === "success" ? "#6ee7b7" : "var(--text-secondary)";
+  el.textContent = message;
+}
+
+let _wsUploadInFlight = false;
+async function handleWorkspaceFileUpload(file) {
+  const statusEl = document.getElementById("workspace-upload-status");
+  const ext = "." + (file.name.split(".").pop() || "").toLowerCase();
+  if (ext === ".json" || ext === ".txt") {
+    const reader = new FileReader();
+    reader.onload = () => {
+      parseBulkDocuments(String(reader.result));
+      if (statusEl) {
+        statusEl.style.color = "#6ee7b7";
+        statusEl.textContent = `Imported text records from ${file.name}.`;
+      }
+    };
+    reader.onerror = () => {
+      if (statusEl) {
+        statusEl.style.color = "#fca5a5";
+        statusEl.textContent = `Could not read ${file.name}.`;
+      }
+    };
+    reader.readAsText(file);
+    return;
+  }
+
+  const allowedBinary = [".pdf", ".docx", ".png", ".jpg", ".jpeg"];
+  if (!allowedBinary.includes(ext)) {
+    if (statusEl) {
+      statusEl.style.color = "#fca5a5";
+      statusEl.textContent = `Unsupported file format "${ext}". Use PDF, DOCX, PNG, JPG, JSON, or TXT.`;
+    }
+    return;
+  }
+  if (file.size <= 0 || file.size > LIBRARY_MAX_BYTES) {
+    if (statusEl) {
+      statusEl.style.color = "#fca5a5";
+      statusEl.textContent = file.size <= 0 ? "Uploaded file is empty." : "File exceeds the 10 MB upload limit.";
+    }
+    return;
+  }
+  if (state.documents.length >= 30) {
+    if (statusEl) {
+      statusEl.style.color = "#fca5a5";
+      statusEl.textContent = "Maximum 30 documents allowed per case.";
+    }
+    return;
+  }
+  if (_wsUploadInFlight) return;
+  _wsUploadInFlight = true;
+  if (statusEl) {
+    statusEl.style.color = "var(--text-secondary)";
+    statusEl.textContent = `Uploading & extracting ${file.name}...`;
+  }
+
+  try {
+    const b64 = await fileToBase64(file);
+    const nextId = `D${state.documents.length + 1}`;
+    const res = await fetch("/api/library/workspace/ingest", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ doc_id: nextId, filename: file.name, content_base64: b64 }),
+    });
+    if (!res.ok) {
+      const msg = await parseApiError(res, "Document ingestion failed.");
+      if (statusEl) {
+        statusEl.style.color = "#fca5a5";
+        statusEl.textContent = msg;
+      }
+      return;
+    }
+    const ingested = await res.json();
+    const docText = ingested.extracted_summary_for_case || ingested.full_text || `Uploaded ${ingested.file_type}: ${file.name}`;
+    state.documents.push({ id: ingested.doc_id, text: docText });
+    renderDocList();
+    if (statusEl) {
+      const ocrNote = ingested.ocr_confidence != null ? ` • OCR ${(ingested.ocr_confidence * 100).toFixed(0)}%` : "";
+      statusEl.style.color = ingested.extraction_status === "failed" ? "#fca5a5" : "#6ee7b7";
+      statusEl.textContent = `Added ${ingested.doc_id} from ${file.name} (${ingested.extraction_status}${ocrNote}).`;
+    }
+  } catch {
+    if (statusEl) {
+      statusEl.style.color = "#fca5a5";
+      statusEl.textContent = "Network error during document ingestion.";
+    }
+  } finally {
+    _wsUploadInFlight = false;
+  }
+}
