@@ -1,0 +1,25 @@
+# Exclude local runtime data, tests, docs, and container files from Vercel bundle
+.git
+.env
+.env.*
+!.env.production.example
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite*
+backups/
+tests/
+docs/production/
+docs/*.md
+Dockerfile
+.dockerignore
+docker-compose.yml
+deploy/
+.pytest_cache/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+PROMPTS.md
+README.md

@@ -6,12 +6,18 @@ and private-only object storage with zero credentials or public URLs exposed.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import re
 import uuid
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import quote, urlparse
+
+import httpx
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_LOCAL_DIR = PROJECT_ROOT / "data" / "library_files"
@@ -121,6 +127,118 @@ class LocalDiskStorageAdapter(ObjectStorageAdapter):
         return self._resolve_safe_path(key).is_file()
 
 
+class _SigV4S3Client:
+    """Minimal zero-bloat S3-compatible HTTP client using httpx + AWS Signature v4."""
+
+    def __init__(
+        self,
+        region: str,
+        endpoint_url: Optional[str],
+        access_key_id: str,
+        secret_access_key: str,
+    ) -> None:
+        self._region = region or "auto"
+        self._endpoint_url = endpoint_url.rstrip("/") if endpoint_url else None
+        self._access_key = access_key_id
+        self._secret_key = secret_access_key
+
+    def _build_url(self, bucket: str, key: str) -> tuple[str, str, str]:
+        encoded_key = quote(key, safe="/-_.~")
+        if self._endpoint_url:
+            base = self._endpoint_url
+            parsed = urlparse(base)
+            host = parsed.netloc
+            base_path = parsed.path.rstrip("/")
+            canonical_uri = f"{base_path}/{quote(bucket, safe='-_.~')}/{encoded_key}"
+            url = f"{parsed.scheme}://{host}{canonical_uri}"
+            return url, host, canonical_uri
+        host = f"{bucket}.s3.{self._region}.amazonaws.com"
+        canonical_uri = f"/{encoded_key}"
+        return f"https://{host}{canonical_uri}", host, canonical_uri
+
+    @staticmethod
+    def _sign(key: bytes, msg: str) -> bytes:
+        return hmac.new(key, msg.encode("utf-8"), hashlib.sha256).digest()
+
+    def _signed_headers(self, method: str, host: str, canonical_uri: str, payload: bytes, content_type: Optional[str] = None) -> dict[str, str]:
+        now = datetime.now(timezone.utc)
+        amz_date = now.strftime("%Y%m%dT%H%M%SZ")
+        date_stamp = now.strftime("%Y%m%d")
+        payload_hash = hashlib.sha256(payload).hexdigest()
+
+        headers: dict[str, str] = {
+            "host": host,
+            "x-amz-content-sha256": payload_hash,
+            "x-amz-date": amz_date,
+        }
+        if content_type:
+            headers["content-type"] = content_type
+
+        signed_keys = sorted(headers.keys())
+        canonical_headers = "".join(f"{k}:{headers[k]}\n" for k in signed_keys)
+        signed_headers_str = ";".join(signed_keys)
+        canonical_request = "\n".join(
+            [method, canonical_uri, "", canonical_headers, signed_headers_str, payload_hash]
+        )
+
+        scope = f"{date_stamp}/{self._region}/s3/aws4_request"
+        string_to_sign = "\n".join(
+            [
+                "AWS4-HMAC-SHA256",
+                amz_date,
+                scope,
+                hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+            ]
+        )
+        k_date = self._sign(("AWS4" + self._secret_key).encode("utf-8"), date_stamp)
+        k_region = self._sign(k_date, self._region)
+        k_service = self._sign(k_region, "s3")
+        k_signing = self._sign(k_service, "aws4_request")
+        signature = hmac.new(k_signing, string_to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+        out = {
+            "x-amz-date": amz_date,
+            "x-amz-content-sha256": payload_hash,
+            "Authorization": (
+                f"AWS4-HMAC-SHA256 Credential={self._access_key}/{scope}, "
+                f"SignedHeaders={signed_headers_str}, Signature={signature}"
+            ),
+        }
+        if content_type:
+            out["content-type"] = content_type
+        return out
+
+    def _request(self, method: str, bucket: str, key: str, body: bytes = b"", content_type: Optional[str] = None) -> httpx.Response:
+        url, host, canonical_uri = self._build_url(bucket, key)
+        headers = self._signed_headers(method, host, canonical_uri, body, content_type=content_type)
+        with httpx.Client(timeout=20.0) as client:
+            resp = client.request(method, url, content=body if method == "PUT" else None, headers=headers)
+            resp.raise_for_status()
+            return resp
+
+    def put_object(self, Bucket: str, Key: str, Body: bytes, ContentType: str) -> None:
+        self._request("PUT", Bucket, Key, body=Body, content_type=ContentType)
+
+    def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        resp = self._request("GET", Bucket, Key)
+        return {"Body": _BytesReader(resp.content)}
+
+    def head_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+        self._request("HEAD", Bucket, Key)
+        return {"status": "ok"}
+
+    def delete_object(self, Bucket: str, Key: str) -> None:
+        self._request("DELETE", Bucket, Key)
+
+
+class _BytesReader:
+    def __init__(self, data: bytes) -> None:
+        self._data = data
+
+    def read(self) -> bytes:
+        return self._data
+
+
 class S3ObjectStorageAdapter(ObjectStorageAdapter):
     """Single S3-compatible private object-storage adapter (R2 / S3 / B2 / MinIO)."""
 
@@ -148,17 +266,16 @@ class S3ObjectStorageAdapter(ObjectStorageAdapter):
     def _ensure_client(self) -> Any:
         if self._client is not None:
             return self._client
-        try:
-            import boto3
-        except ImportError as exc:
-            raise RuntimeError("S3 storage backend requires boto3 to be installed.") from exc
-        kwargs: dict[str, Any] = {"region_name": self._region}
-        if self._endpoint_url:
-            kwargs["endpoint_url"] = self._endpoint_url
-        if self._access_key_id and self._secret_access_key:
-            kwargs["aws_access_key_id"] = self._access_key_id
-            kwargs["aws_secret_access_key"] = self._secret_access_key
-        self._client = boto3.client("s3", **kwargs)
+        if not self._access_key_id or not self._secret_access_key:
+            raise RuntimeError(
+                "S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY are required when CONTEXT_WAR_STORAGE_BACKEND=s3."
+            )
+        self._client = _SigV4S3Client(
+            region=self._region,
+            endpoint_url=self._endpoint_url,
+            access_key_id=self._access_key_id,
+            secret_access_key=self._secret_access_key,
+        )
         return self._client
 
     def put_object(self, key: str, data: bytes, content_type: str = "application/octet-stream") -> str:

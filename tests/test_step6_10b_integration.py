@@ -162,6 +162,53 @@ def test_library_s3_storage_crud_and_rollback_cleanup(tmp_path: Path, monkeypatc
     assert len(fake_s3.objs) == 0
 
 
+def test_sigv4_s3_client_signing_and_httpx_requests(monkeypatch) -> None:
+    from backend.object_storage import _SigV4S3Client
+
+    calls: list[tuple[str, str, dict[str, str], object]] = []
+
+    class _FakeResp:
+        def __init__(self, content: bytes = b"") -> None:
+            self.content = content
+
+        def raise_for_status(self) -> None:
+            return None
+
+    class _FakeHttpxClient:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method: str, url: str, content=None, headers=None):
+            calls.append((method, url, dict(headers or {}), content))
+            return _FakeResp(b"%PDF-s3")
+
+    import backend.object_storage as os_mod
+
+    monkeypatch.setattr(os_mod.httpx, "Client", _FakeHttpxClient)
+    s3 = S3ObjectStorageAdapter(
+        bucket="cw-priv",
+        endpoint_url="https://acct.r2.cloudflarestorage.com",
+        region="auto",
+        access_key_id="AKIAFAKE123",
+        secret_access_key="secret-key-xyz",
+    )
+    assert isinstance(s3._ensure_client(), _SigV4S3Client)
+    s3.put_object("user_1/doc.pdf", b"%PDF-s3", "application/pdf")
+    assert s3.get_object("user_1/doc.pdf") == b"%PDF-s3"
+    assert s3.exists("user_1/doc.pdf") is True
+    s3.delete_object("user_1/doc.pdf")
+
+    assert [c[0] for c in calls] == ["PUT", "GET", "HEAD", "DELETE"]
+    assert all(c[1] == "https://acct.r2.cloudflarestorage.com/cw-priv/user_1/doc.pdf" for c in calls)
+    assert all("AWS4-HMAC-SHA256 Credential=AKIAFAKE123/" in c[2]["Authorization"] for c in calls)
+
+
 def test_vercel_entrypoint_and_routing_config() -> None:
     root = Path(__file__).resolve().parent.parent
     from api.index import app as vercel_app
