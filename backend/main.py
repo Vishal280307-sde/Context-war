@@ -30,7 +30,16 @@ from .extractor import get_llm_provider_diagnostics
 from .knowledge_graph import build_knowledge_graph
 from .library_routes import library_router
 from .mutation_engine import run_mutation_suite
-from .observability import get_observability_metrics, new_request_id
+from .observability import (
+    classify_failure,
+    emit_operational_alert,
+    get_observability_metrics,
+    get_storage_diagnostics,
+    increment_in_flight,
+    new_request_id,
+    record_http_metric,
+    resolve_request_id,
+)
 from .pipeline import run_context_war, run_full_pipeline
 from .replay import compare_runs, list_case_runs, replay_decision_run, save_decision_run
 from .schemas import (
@@ -166,38 +175,63 @@ def _apply_security_headers(response: Any) -> Any:
 
 @app.middleware("http")
 async def rate_limit_and_safe_errors(request: Request, call_next: Any) -> Any:
-    """Bounded rate limiter, CSRF Origin check, security headers, and safe error handling."""
+    """Bounded rate limiter, CSRF Origin check, X-Request-ID correlation, metrics, and security headers."""
+    req_id = resolve_request_id(request.headers.get("x-request-id"))
+    start = time.perf_counter()
+
+    def _finalize(resp: Any, err_cat: Optional[str] = None) -> Any:
+        dur_ms = (time.perf_counter() - start) * 1000.0
+        resp.headers.setdefault("X-Request-ID", req_id)
+        try:
+            record_http_metric(resp.status_code, dur_ms)
+            if resp.status_code >= 500:
+                emit_operational_alert(
+                    f"http_5xx:{request.url.path}",
+                    "error",
+                    f"HTTP {resp.status_code} ({err_cat or 'server_error'}) on {request.method} {request.url.path}.",
+                )
+        except Exception:
+            pass
+        return _apply_security_headers(resp)
+
     if request.url.path.startswith("/api/"):
         if not _is_csrf_origin_allowed(request):
-            return _apply_security_headers(
+            return _finalize(
                 JSONResponse(
                     status_code=403,
                     content={"detail": "Cross-origin state-changing request rejected."},
-                )
+                ),
+                err_cat="csrf_rejected",
             )
         limit = int(os.getenv("CONTEXT_WAR_RATE_LIMIT", "600"))
         if limit > 0:
             client_ip = request.client.host if request.client else "unknown"
             if not _check_rate_limit(client_ip, limit, time.time()):
-                return _apply_security_headers(
+                return _finalize(
                     JSONResponse(
                         status_code=429,
                         content={"detail": "Rate limit exceeded. Please retry shortly."},
                         headers={"Retry-After": "60"},
-                    )
+                    ),
+                    err_cat="rate_limited",
                 )
+
+    increment_in_flight(1)
     try:
         response = await call_next(request)
-        return _apply_security_headers(response)
+        return _finalize(response)
     except HTTPException:
         raise
-    except Exception:
-        return _apply_security_headers(
+    except Exception as exc:
+        return _finalize(
             JSONResponse(
                 status_code=500,
-                content={"detail": "Internal server error. Check structured logs via request ID."},
-            )
+                content={"detail": f"Internal server error. Reference request ID: {req_id}."},
+            ),
+            err_cat=classify_failure(exc),
         )
+    finally:
+        increment_in_flight(-1)
 
 
 @app.get("/health")
@@ -467,6 +501,7 @@ def observability_health_endpoint() -> dict[str, Any]:
             "foreign_keys": db_diag.get("foreign_keys"),
             "busy_timeout_ms": db_diag.get("busy_timeout_ms"),
         },
+        "storage": get_storage_diagnostics(),
         "ocr_engine": "rapidocr_onnxruntime",
         "llm_extractor": llm_diag["active_provider"],
         "llm_diagnostics": llm_diag,
