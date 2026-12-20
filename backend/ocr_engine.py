@@ -3,8 +3,17 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
+import threading
 from abc import ABC, abstractmethod
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 from typing import Optional
+
+OCR_TIMEOUT_S = float(os.getenv("CONTEXT_WAR_OCR_TIMEOUT_S", "30.0"))
+MAX_CONCURRENT_OCR = max(1, int(os.getenv("CONTEXT_WAR_MAX_CONCURRENT_OCR", "2")))
+_OCR_SEMAPHORE = threading.BoundedSemaphore(MAX_CONCURRENT_OCR)
 
 import cv2
 import numpy as np
@@ -16,10 +25,106 @@ class OCRResult(BaseModel):
     text: str = ""
     confidence: Optional[float] = None  # Real mean line confidence (0..1), never fabricated
     line_count: int = 0
-    quality_status: str = "good"  # good | low_resolution | blurry | unreadable
+    quality_status: str = "good"  # good | low_resolution | blurry | unreadable | timeout | error
     warnings: list[str] = Field(default_factory=list)
     rotation_applied_deg: int = 0
     provider_name: str = "rapidocr_onnxruntime"
+
+
+def run_subprocess_with_timeout(
+    cmd: list[str],
+    timeout_s: Optional[float] = None,
+    grace_s: float = 2.0,
+) -> dict[str, object]:
+    """Execute an isolated subprocess with hard timeout, graceful terminate, and forced kill fallback."""
+    effective_timeout = OCR_TIMEOUT_S if timeout_s is None else max(0.05, float(timeout_s))
+    proc: Optional[subprocess.Popen[bytes]] = None
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+        stdout, stderr = proc.communicate(timeout=effective_timeout)
+        return {
+            "status": "ok" if proc.returncode == 0 else "error",
+            "returncode": proc.returncode,
+            "stdout": stdout.decode("utf-8", errors="replace"),
+            "stderr": stderr.decode("utf-8", errors="replace"),
+            "terminated": False,
+            "killed": False,
+        }
+    except subprocess.TimeoutExpired:
+        killed = False
+        if proc is not None:
+            proc.terminate()
+            try:
+                proc.communicate(timeout=max(0.05, grace_s))
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                killed = True
+                proc.communicate(timeout=max(0.05, grace_s))
+        return {
+            "status": "timeout",
+            "returncode": None,
+            "stdout": "",
+            "stderr": f"OCR subprocess exceeded timeout ({effective_timeout:.2f}s).",
+            "terminated": True,
+            "killed": killed,
+        }
+    except OSError:
+        return {
+            "status": "error",
+            "returncode": None,
+            "stdout": "",
+            "stderr": "OCR subprocess could not be started.",
+            "terminated": False,
+            "killed": False,
+        }
+
+
+def extract_text_with_timeout(
+    provider: OCRProvider,
+    image_bytes: bytes,
+    timeout_s: Optional[float] = None,
+) -> OCRResult:
+    """Run OCR provider under bounded concurrency semaphore and per-document timeout."""
+    effective_timeout = OCR_TIMEOUT_S if timeout_s is None else max(0.05, float(timeout_s))
+    acquired = _OCR_SEMAPHORE.acquire(timeout=effective_timeout)
+    if not acquired:
+        return OCRResult(
+            text="",
+            confidence=None,
+            line_count=0,
+            quality_status="timeout",
+            warnings=[f"OCR concurrency queue timed out after {effective_timeout:.1f}s."],
+        )
+    try:
+        pool = ThreadPoolExecutor(max_workers=1)
+        try:
+            future = pool.submit(provider.extract_text, image_bytes)
+            return future.result(timeout=effective_timeout)
+        except FuturesTimeoutError:
+            future.cancel()
+            return OCRResult(
+                text="",
+                confidence=None,
+                line_count=0,
+                quality_status="timeout",
+                warnings=[f"OCR processing exceeded timeout ({effective_timeout:.1f}s)."],
+            )
+        except Exception:
+            return OCRResult(
+                text="",
+                confidence=None,
+                line_count=0,
+                quality_status="error",
+                warnings=["OCR processing failed unexpectedly."],
+            )
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+    finally:
+        _OCR_SEMAPHORE.release()
 
 
 class OCRProvider(ABC):
@@ -95,7 +200,7 @@ class RapidOCRProvider(OCRProvider):
                 opened.verify()
             with Image.open(io.BytesIO(image_bytes)) as opened:
                 img = ImageOps.exif_transpose(opened).convert("RGB")
-        except (UnidentifiedImageError, OSError, ValueError) as exc:
+        except (UnidentifiedImageError, OSError, ValueError, SyntaxError) as exc:
             return OCRResult(
                 text="",
                 confidence=None,

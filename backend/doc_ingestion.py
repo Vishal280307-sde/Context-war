@@ -796,6 +796,6 @@ def ingest_document_bytes(
         errors=errors,
         metadata=meta,
     )
-    if use_cache:
+    if use_cache and result.extraction_status not in {"failed", "timeout"}:
         _cache_set(cache_key, result)
     return result

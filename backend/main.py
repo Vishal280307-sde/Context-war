@@ -49,7 +49,9 @@ from .security_config import (
     get_allowed_cors_origins,
     is_development,
     should_enable_hsts,
+    should_enforce_strict_startup,
     validate_production_security_config,
+    validate_production_startup_fatal,
     verify_secret_header,
 )
 from .storage import (
@@ -67,8 +69,12 @@ _SEC_LOGGER = logging.getLogger("context_war.security")
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     initialize_database()
-    warnings = validate_production_security_config()
-    for msg in warnings:
+    fatal_errors = validate_production_startup_fatal()
+    if fatal_errors and should_enforce_strict_startup():
+        joined = "; ".join(fatal_errors)
+        _SEC_LOGGER.error("security_startup_blocked: %s", joined)
+        raise RuntimeError(f"Production security configuration invalid: {joined}")
+    for msg in validate_production_security_config():
         _SEC_LOGGER.warning("security_config_warning: %s", msg)
     yield
 

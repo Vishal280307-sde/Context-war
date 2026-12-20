@@ -8,7 +8,11 @@ from fastapi.testclient import TestClient
 
 import backend.doc_ingestion as di_mod
 import backend.main as main_mod
-from backend.security_config import should_enable_hsts, validate_production_security_config
+from backend.security_config import (
+    should_enable_hsts,
+    validate_production_security_config,
+    validate_production_startup_fatal,
+)
 
 
 def test_production_startup_validation_flags_unsafe_config(monkeypatch) -> None:
@@ -18,13 +22,13 @@ def test_production_startup_validation_flags_unsafe_config(monkeypatch) -> None:
     monkeypatch.setenv("CONTEXT_WAR_EXPOSE_DEV_TOKENS", "true")
     monkeypatch.delenv("CONTEXT_WAR_ALLOWED_ORIGINS", raising=False)
 
-    warnings = validate_production_security_config()
-    joined = " | ".join(warnings)
-    assert "CONTEXT_WAR_AUDIT_TOKEN" in joined
-    assert "CONTEXT_WAR_ADMIN_TOKEN" in joined
-    assert "CONTEXT_WAR_EXPOSE_DEV_TOKENS" in joined
-    assert "CONTEXT_WAR_ALLOWED_ORIGINS" in joined
-    assert "changeme" not in joined  # Never echo secret values
+    fatal = " | ".join(validate_production_startup_fatal())
+    warnings = " | ".join(validate_production_security_config())
+    assert "CONTEXT_WAR_AUDIT_TOKEN" in fatal
+    assert "CONTEXT_WAR_ADMIN_TOKEN" in fatal
+    assert "CONTEXT_WAR_EXPOSE_DEV_TOKENS" in fatal
+    assert "CONTEXT_WAR_ALLOWED_ORIGINS" in warnings
+    assert "changeme" not in fatal and "changeme" not in warnings  # Never echo secret values
 
 
 def test_security_headers_and_conditional_hsts(monkeypatch) -> None:

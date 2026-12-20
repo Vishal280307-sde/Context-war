@@ -75,19 +75,48 @@ def validate_password_strength(password: str) -> str:
     return password
 
 
+def validate_production_startup_fatal() -> list[str]:
+    """Return mandatory security errors that must block production startup (never echoes secret values)."""
+    if not is_production():
+        return []
+    errors: list[str] = []
+    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_AUDIT_TOKEN")):
+        errors.append("CONTEXT_WAR_AUDIT_TOKEN is missing, too short, or uses a placeholder value.")
+    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_ADMIN_TOKEN")):
+        errors.append("CONTEXT_WAR_ADMIN_TOKEN is missing, too short, or uses a placeholder value.")
+    if os.getenv("CONTEXT_WAR_EXPOSE_DEV_TOKENS", "false").strip().lower() == "true":
+        errors.append("CONTEXT_WAR_EXPOSE_DEV_TOKENS must not be enabled in production.")
+    raw_origins = (os.getenv("CONTEXT_WAR_ALLOWED_ORIGINS") or "").strip()
+    if raw_origins:
+        for item in raw_origins.split(","):
+            origin = item.strip()
+            if not origin:
+                continue
+            if origin == "*":
+                errors.append("CONTEXT_WAR_ALLOWED_ORIGINS must not contain wildcard '*'.")
+            elif not (origin.startswith("http://") or origin.startswith("https://")):
+                errors.append("CONTEXT_WAR_ALLOWED_ORIGINS contains an invalid origin scheme.")
+    return errors
+
+
+def should_enforce_strict_startup() -> bool:
+    """Enforce fatal startup validation in production unless explicitly disabled for tests."""
+    if not is_production():
+        return False
+    return os.getenv("CONTEXT_WAR_STRICT_STARTUP", "true").strip().lower() == "true"
+
+
 def validate_production_security_config() -> list[str]:
-    """Return list of missing or unsafe critical production security settings (no secret values)."""
+    """Return non-fatal operational warnings in production (no secret values)."""
     if not is_production():
         return []
     warnings: list[str] = []
-    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_AUDIT_TOKEN")):
-        warnings.append("CONTEXT_WAR_AUDIT_TOKEN is missing or unsafe; audit endpoints will fail closed.")
-    if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_ADMIN_TOKEN")):
-        warnings.append("CONTEXT_WAR_ADMIN_TOKEN is missing or unsafe; admin org verification will fail closed.")
-    if os.getenv("CONTEXT_WAR_EXPOSE_DEV_TOKENS", "false").strip().lower() == "true":
-        warnings.append("CONTEXT_WAR_EXPOSE_DEV_TOKENS is set true in production; ignored at runtime but should be false.")
     if not get_allowed_cors_origins():
         warnings.append("CONTEXT_WAR_ALLOWED_ORIGINS is empty in production; cross-origin browser requests are disabled.")
+    if not (os.getenv("GEMINI_API_KEY") or os.getenv("OPENAI_API_KEY")):
+        warnings.append("No LLM API key configured; extraction will use deterministic NLP fallback.")
+    if not (os.getenv("SMTP_HOST") and os.getenv("SMTP_FROM")):
+        warnings.append("SMTP is not configured; email verification and password reset delivery are unavailable.")
     return warnings
 
 
