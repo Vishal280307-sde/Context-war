@@ -17,8 +17,16 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from pydantic import BaseModel, Field, field_validator
 
-from .db import DB_PATH, connect
+from .db import DB_PATH
+from .db_adapter import db_connect, insert_returning_id
 from .doc_ingestion import ingest_document_bytes, validate_file_signature
+from .object_storage import (
+    LocalDiskStorageAdapter,
+    ObjectStorageAdapter,
+    generate_storage_key,
+    get_object_storage_adapter,
+    get_storage_backend,
+)
 
 LIBRARY_FILES_DIR = Path(__file__).resolve().parent.parent / "data" / "library_files"
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
@@ -97,8 +105,15 @@ class LibraryUpdateRequest(BaseModel):
         return cleaned
 
 
-def _get_conn() -> sqlite3.Connection:
-    return connect()
+def _get_conn() -> Any:
+    return db_connect()
+
+
+def _get_storage() -> ObjectStorageAdapter:
+    """Resolve active object storage, honoring monkeypatched LIBRARY_FILES_DIR in local mode."""
+    if get_storage_backend() == "local":
+        return LocalDiskStorageAdapter(base_dir=LIBRARY_FILES_DIR)
+    return get_object_storage_adapter()
 
 
 def _safe_filename(raw_name: str) -> str:
@@ -209,18 +224,9 @@ def upload_library_document(
                 detail=f"Duplicate file already exists in your library: '{dup['name']}'.",
             )
 
-        owner_dir = LIBRARY_FILES_DIR / f"user_{owner_id}"
-        owner_dir.mkdir(parents=True, exist_ok=True)
-        disk_name = f"{uuid.uuid4().hex}{ext}"
-        disk_path = owner_dir / disk_name
-        tmp_path = owner_dir / f".{disk_name}.tmp"
-        try:
-            tmp_path.write_bytes(raw_bytes)
-            os.replace(str(tmp_path), str(disk_path))
-        except Exception:
-            tmp_path.unlink(missing_ok=True)
-            raise
-        rel_path = f"user_{owner_id}/{disk_name}"
+        rel_path = generate_storage_key(owner_id, ext)
+        storage = _get_storage()
+        storage.put_object(rel_path, raw_bytes, resolved_mime)
 
         now = datetime.now(timezone.utc).isoformat()
         ingested = ingest_document_bytes(raw_bytes, safe_name, doc_id="LIB-PENDING")
@@ -248,35 +254,42 @@ def upload_library_document(
             }
         )
 
-        cur = conn.execute(
-            """
-            INSERT INTO library_documents (
-                owner_user_id, doc_code, name, original_filename, category,
-                file_type, mime_type, size_bytes, content_hash, storage_rel_path,
-                verification_status, extracted_text, extraction_status, detected_category,
-                extraction_json, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Unverified', ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                owner_id,
-                "LIB-PENDING",
-                safe_name,
-                safe_name,
-                req.category,
-                file_type,
-                resolved_mime,
-                size_bytes,
-                content_hash,
-                rel_path,
-                extracted,
-                ingested.extraction_status,
-                ingested.classification.predicted_category,
-                ext_json_str,
-                now,
-                now,
-            ),
-        )
-        new_id = cur.lastrowid
+        try:
+            new_id = insert_returning_id(
+                conn,
+                """
+                INSERT INTO library_documents (
+                    owner_user_id, doc_code, name, original_filename, category,
+                    file_type, mime_type, size_bytes, content_hash, storage_rel_path,
+                    verification_status, extracted_text, extraction_status, detected_category,
+                    extraction_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Unverified', ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    owner_id,
+                    "LIB-PENDING",
+                    safe_name,
+                    safe_name,
+                    req.category,
+                    file_type,
+                    resolved_mime,
+                    size_bytes,
+                    content_hash,
+                    rel_path,
+                    extracted,
+                    ingested.extraction_status,
+                    ingested.classification.predicted_category,
+                    ext_json_str,
+                    now,
+                    now,
+                ),
+            )
+        except Exception:
+            try:
+                storage.delete_object(rel_path)
+            except Exception:
+                pass
+            raise
         doc_code = f"LIB-{new_id:03d}"
         ext_json_str = ext_json_str.replace('"LIB-PENDING"', json.dumps(doc_code))
         conn.execute(
@@ -393,11 +406,11 @@ def get_library_document_content(
     conn = _get_conn()
     try:
         row = _get_owned_row(conn, doc_id, owner_id)
-        file_path = (LIBRARY_FILES_DIR / row["storage_rel_path"]).resolve()
-        root_dir = LIBRARY_FILES_DIR.resolve()
-        if not str(file_path).startswith(str(root_dir)) or not file_path.is_file():
+        try:
+            raw_bytes = _get_storage().get_object(row["storage_rel_path"])
+        except (FileNotFoundError, ValueError):
             raise HTTPException(status_code=404, detail="Document file is missing from storage.")
-        return file_path.read_bytes(), row["mime_type"], row["name"]
+        return raw_bytes, row["mime_type"], row["name"]
     finally:
         conn.close()
 
@@ -407,10 +420,10 @@ def delete_library_document(user: dict[str, Any], doc_id: int) -> dict[str, Any]
     conn = _get_conn()
     try:
         row = _get_owned_row(conn, doc_id, owner_id)
-        file_path = (LIBRARY_FILES_DIR / row["storage_rel_path"]).resolve()
-        root_dir = LIBRARY_FILES_DIR.resolve()
-        if str(file_path).startswith(str(root_dir)) and file_path.is_file():
-            os.remove(file_path)
+        try:
+            _get_storage().delete_object(row["storage_rel_path"])
+        except ValueError:
+            pass
         conn.execute(
             "DELETE FROM library_documents WHERE id = ? AND owner_user_id = ?",
             (doc_id, owner_id),
@@ -427,11 +440,10 @@ def retry_library_document_extraction(user: dict[str, Any], doc_id: int) -> dict
     conn = _get_conn()
     try:
         row = _get_owned_row(conn, doc_id, owner_id)
-        file_path = (LIBRARY_FILES_DIR / row["storage_rel_path"]).resolve()
-        root_dir = LIBRARY_FILES_DIR.resolve()
-        if not str(file_path).startswith(str(root_dir)) or not file_path.is_file():
+        try:
+            raw_bytes = _get_storage().get_object(row["storage_rel_path"])
+        except (FileNotFoundError, ValueError):
             raise HTTPException(status_code=404, detail="Document file is missing from storage.")
-        raw_bytes = file_path.read_bytes()
         ingested = ingest_document_bytes(
             raw_bytes, row["original_filename"], doc_id=row["doc_code"], use_cache=False
         )

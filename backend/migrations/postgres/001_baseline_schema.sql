@@ -39,7 +39,7 @@ CREATE TABLE IF NOT EXISTS users (
     org_id BIGINT REFERENCES organizations(id),
     institution TEXT,
     designation TEXT,
-    email_verified BOOLEAN NOT NULL DEFAULT FALSE,
+    email_verified SMALLINT NOT NULL DEFAULT 0,
     failed_attempts INTEGER NOT NULL DEFAULT 0,
     locked_until DOUBLE PRECISION NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     refresh_hash TEXT UNIQUE NOT NULL,
     access_expires_at DOUBLE PRECISION NOT NULL,
     refresh_expires_at DOUBLE PRECISION NOT NULL,
-    revoked BOOLEAN NOT NULL DEFAULT FALSE,
+    revoked SMALLINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -62,7 +62,7 @@ CREATE TABLE IF NOT EXISTS verification_tokens (
     purpose TEXT NOT NULL,
     token_hash TEXT UNIQUE NOT NULL,
     expires_at DOUBLE PRECISION NOT NULL,
-    used BOOLEAN NOT NULL DEFAULT FALSE,
+    used SMALLINT NOT NULL DEFAULT 0,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 

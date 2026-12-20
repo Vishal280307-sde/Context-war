@@ -53,7 +53,8 @@ from .schemas import (
     ScoreResult,
 )
 from .scorer import score_submission
-from .db import initialize_database
+from .db_adapter import get_database_adapter, get_db_backend, initialize_configured_database
+from .object_storage import get_object_storage_adapter, get_storage_backend
 from .security_config import (
     get_allowed_cors_origins,
     is_development,
@@ -77,7 +78,7 @@ _SEC_LOGGER = logging.getLogger("context_war.security")
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    initialize_database()
+    initialize_configured_database()
     fatal_errors = validate_production_startup_fatal()
     if fatal_errors and should_enforce_strict_startup():
         joined = "; ".join(fatal_errors)
@@ -242,27 +243,36 @@ def health() -> dict[str, str]:
 
 @app.get("/ready")
 def ready() -> JSONResponse:
-    """Lightweight readiness probe checking SQLite accessibility, storage writability & fatal config."""
+    """Lightweight readiness probe checking configured DB accessibility, storage & fatal config."""
     import tempfile
 
-    from .db import get_db_diagnostics, get_db_path
+    from .db import get_db_path
 
-    db_diag = get_db_diagnostics(deep_integrity=False)
+    db_diag = get_database_adapter().diagnostics(deep_integrity=False)
     fatal_cfg = validate_production_startup_fatal() if should_enforce_strict_startup() else []
 
     storage_writable = False
-    try:
-        data_dir = get_db_path().parent
-        data_dir.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=str(data_dir), prefix=".ready_", delete=True):
+    if get_storage_backend() == "s3":
+        try:
+            get_object_storage_adapter()
             storage_writable = True
-    except OSError:
-        storage_writable = False
+        except Exception:
+            storage_writable = False
+    else:
+        try:
+            data_dir = get_db_path().parent
+            data_dir.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(dir=str(data_dir), prefix=".ready_", delete=True):
+                storage_writable = True
+        except OSError:
+            storage_writable = False
 
     is_ready = bool(db_diag.get("accessible")) and storage_writable and not fatal_cfg
     payload = {
         "status": "ready" if is_ready else "not_ready",
+        "database_backend": get_db_backend(),
         "database_accessible": bool(db_diag.get("accessible")),
+        "storage_backend": get_storage_backend(),
         "storage_writable": storage_writable,
         "config_valid": not fatal_cfg,
     }

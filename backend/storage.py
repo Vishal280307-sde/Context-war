@@ -7,13 +7,14 @@ import sqlite3
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from .db import DB_PATH, connect
+from .db import DB_PATH
+from .db_adapter import db_connect
 
 __all__ = ["DB_PATH"]
 
 
-def _get_conn() -> sqlite3.Connection:
-    return connect()
+def _get_conn() -> Any:
+    return db_connect()
 
 
 def save_case_result(
