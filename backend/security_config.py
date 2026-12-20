@@ -76,7 +76,7 @@ def validate_password_strength(password: str) -> str:
 
 
 def validate_production_security_config() -> list[str]:
-    """Return list of missing critical production security settings."""
+    """Return list of missing or unsafe critical production security settings (no secret values)."""
     if not is_production():
         return []
     warnings: list[str] = []
@@ -84,7 +84,18 @@ def validate_production_security_config() -> list[str]:
         warnings.append("CONTEXT_WAR_AUDIT_TOKEN is missing or unsafe; audit endpoints will fail closed.")
     if not is_valid_configured_secret(os.getenv("CONTEXT_WAR_ADMIN_TOKEN")):
         warnings.append("CONTEXT_WAR_ADMIN_TOKEN is missing or unsafe; admin org verification will fail closed.")
+    if os.getenv("CONTEXT_WAR_EXPOSE_DEV_TOKENS", "false").strip().lower() == "true":
+        warnings.append("CONTEXT_WAR_EXPOSE_DEV_TOKENS is set true in production; ignored at runtime but should be false.")
+    if not get_allowed_cors_origins():
+        warnings.append("CONTEXT_WAR_ALLOWED_ORIGINS is empty in production; cross-origin browser requests are disabled.")
     return warnings
+
+
+def should_enable_hsts() -> bool:
+    """Emit HSTS only in production when HTTPS is explicitly guaranteed by deployment config."""
+    if not is_production():
+        return False
+    return os.getenv("CONTEXT_WAR_ENABLE_HSTS", "false").strip().lower() == "true"
 
 
 def get_allowed_cors_origins() -> list[str]:

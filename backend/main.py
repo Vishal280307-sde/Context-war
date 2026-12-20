@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
+import threading
 import time
-from collections import defaultdict
+from collections import OrderedDict
+from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, AsyncIterator, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -41,7 +44,14 @@ from .schemas import (
     ScoreResult,
 )
 from .scorer import score_submission
-from .security_config import get_allowed_cors_origins, is_development, verify_secret_header
+from .db import initialize_database
+from .security_config import (
+    get_allowed_cors_origins,
+    is_development,
+    should_enable_hsts,
+    validate_production_security_config,
+    verify_secret_header,
+)
 from .storage import (
     get_case_by_case_id,
     get_case_by_id,
@@ -51,11 +61,23 @@ from .storage import (
 from .uncertainty import build_uncertainty_report
 
 FRONTEND_DIR = Path(__file__).resolve().parent.parent / "frontend"
+_SEC_LOGGER = logging.getLogger("context_war.security")
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    initialize_database()
+    warnings = validate_production_security_config()
+    for msg in warnings:
+        _SEC_LOGGER.warning("security_config_warning: %s", msg)
+    yield
+
 
 app = FastAPI(
     title="Context War — Evidence & Decision Intelligence Platform",
     description="Hybrid AI + deterministic three-valued logic & exact minimum set-cover engine.",
     version="1.0.0",
+    lifespan=_lifespan,
 )
 
 app.add_middleware(
@@ -69,35 +91,106 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(library_router)
 
-_RATE_BUCKETS: dict[str, list[float]] = defaultdict(list)
+_RATE_LOCK = threading.Lock()
+_RATE_BUCKETS: OrderedDict[str, list[float]] = OrderedDict()
+_MAX_RATE_BUCKET_KEYS = int(os.getenv("CONTEXT_WAR_MAX_RATE_KEYS", "2048"))
+_RATE_WINDOW_S = 60.0
+
+# CSP compatible with existing vanilla SPA (inline handlers + Google Fonts documented in Step 6.3 report)
+_CSP_HEADER = (
+    "default-src 'self'; "
+    "script-src 'self' 'unsafe-inline'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data: blob:; "
+    "frame-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'; "
+    "frame-ancestors 'none'"
+)
+
+
+def _check_rate_limit(client_key: str, limit: int, now: float) -> bool:
+    """Thread-safe bounded sliding-window check; returns True if request is allowed."""
+    window_start = now - _RATE_WINDOW_S
+    with _RATE_LOCK:
+        bucket = [t for t in _RATE_BUCKETS.get(client_key, []) if t >= window_start]
+        if len(bucket) >= limit:
+            _RATE_BUCKETS[client_key] = bucket
+            _RATE_BUCKETS.move_to_end(client_key)
+            return False
+        bucket.append(now)
+        _RATE_BUCKETS[client_key] = bucket
+        _RATE_BUCKETS.move_to_end(client_key)
+        while len(_RATE_BUCKETS) > _MAX_RATE_BUCKET_KEYS:
+            _RATE_BUCKETS.popitem(last=False)
+        return True
+
+
+def _is_csrf_origin_allowed(request: Request) -> bool:
+    """Defense-in-depth Origin check on state-changing cookie-authenticated API calls."""
+    if request.method not in {"POST", "PUT", "PATCH", "DELETE"}:
+        return True
+    if not request.cookies.get("cw_access_token"):
+        return True
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    if not origin:
+        return True
+    allowed = set(get_allowed_cors_origins())
+    if origin in allowed:
+        return True
+    host = (request.headers.get("host") or "").strip().lower()
+    if host and origin.lower() in {f"http://{host}", f"https://{host}"}:
+        return True
+    return False
+
+
+def _apply_security_headers(response: Any) -> Any:
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault("Content-Security-Policy", _CSP_HEADER)
+    if should_enable_hsts():
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 @app.middleware("http")
 async def rate_limit_and_safe_errors(request: Request, call_next: Any) -> Any:
-    """Sliding-window rate limiter on /api/* and safe error handling without secret leakage."""
+    """Bounded rate limiter, CSRF Origin check, security headers, and safe error handling."""
     if request.url.path.startswith("/api/"):
+        if not _is_csrf_origin_allowed(request):
+            return _apply_security_headers(
+                JSONResponse(
+                    status_code=403,
+                    content={"detail": "Cross-origin state-changing request rejected."},
+                )
+            )
         limit = int(os.getenv("CONTEXT_WAR_RATE_LIMIT", "600"))
         if limit > 0:
             client_ip = request.client.host if request.client else "unknown"
-            now = time.time()
-            window_start = now - 60.0
-            bucket = [t for t in _RATE_BUCKETS[client_ip] if t >= window_start]
-            if len(bucket) >= limit:
-                _RATE_BUCKETS[client_ip] = bucket
-                return JSONResponse(
-                    status_code=429,
-                    content={"detail": "Rate limit exceeded. Please retry shortly."},
+            if not _check_rate_limit(client_ip, limit, time.time()):
+                return _apply_security_headers(
+                    JSONResponse(
+                        status_code=429,
+                        content={"detail": "Rate limit exceeded. Please retry shortly."},
+                        headers={"Retry-After": "60"},
+                    )
                 )
-            bucket.append(now)
-            _RATE_BUCKETS[client_ip] = bucket
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        return _apply_security_headers(response)
     except HTTPException:
         raise
     except Exception:
-        return JSONResponse(
-            status_code=500,
-            content={"detail": "Internal server error. Check structured logs via request ID."},
+        return _apply_security_headers(
+            JSONResponse(
+                status_code=500,
+                content={"detail": "Internal server error. Check structured logs via request ID."},
+            )
         )
 
 
